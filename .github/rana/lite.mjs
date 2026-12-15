@@ -13,7 +13,7 @@ export function compact({catalog,items}){
   const eps=items[f.id].map(e=>({...e,lines:e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))}))
   if(eps.length&&eps.every(e=>e.lines.length))standby[f.id]=eps
  }
- return {...catalog,films:catalog.films.map(f=>({...f,description:f.credit?f.description:'',backdrop:f.credit?f.backdrop:''})),standby}
+ return {...catalog,films:catalog.films.map(f=>({...f,description:f.credit||f.language?f.description:'',backdrop:f.credit||f.language?f.backdrop:''})),standby}
 }
 export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g

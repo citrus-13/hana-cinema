@@ -12,7 +12,7 @@ export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Obje
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
 const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','banners','uhd'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
-const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
+const allowedFilm=new Set('id title kind year alias language area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals sizeBytes'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
@@ -62,6 +62,7 @@ export function validate(state,base){
  assert(catalog.board.top250.filter(x=>current.get(x.film?.id)?.verified).length>=240,'sudden Top 250 regression')
  for(const [key,f] of current){
   validateKeys(f,allowedFilm)
+  if('language' in f)assert(['法语','西班牙语'].includes(f.language)&&/^\d{5,10}$/.test(f.doubanId),'unverified language metadata')
   if('tvTopRank' in f){
    const rank=f.tvTopRank
    assert(f.kind==='剧集'&&Number.isInteger(rank)&&rank>=1&&rank<=250&&/^\d{5,10}$/.test(f.doubanId)&&!ranked.has(rank),'invalid TV list entry')
