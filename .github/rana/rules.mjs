@@ -15,8 +15,15 @@ export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
+// Pin alternate encodes of these open films to the reviewed file, not just its host.
+export const openFilms=new Map([
+  ['https://upload.wikimedia.org/wikipedia/commons/a/a5/Spring_-_Blender_Open_Movie.webm','2d2427b05ea682a9abb2'],
+  ['https://upload.wikimedia.org/wikipedia/commons/3/36/Cosmos_Laundromat_-_First_Cycle_-_Official_Blender_Foundation_release.webm','5b9ba72cf358710146a6'],
+  ['https://upload.wikimedia.org/wikipedia/commons/0/02/Glass_Half_-_Blender_Open_Movie-full_movie.webm','d15dbb613bbf192a877b'],
+])
 export const mediaOK=(s,p)=>{
  try{
+  if(p==='commons')return openFilms.has(s)
   if(String(p)==='0')return s==='https://video.blender.org/object-storage/web_videos/020223f7-9721-4288-afab-71594f8d2411-1608.mp4'
   const u=new URL(s)
   return s.length<800&&s===u.href&&u.protocol==='https:'&&sourceHosts[p]?.includes(u.host)&&!u.username&&!u.password&&!/[?#@\\]/.test(s)&&/^\/[a-zA-Z0-9._/-]+\.m3u8$/i.test(u.pathname)

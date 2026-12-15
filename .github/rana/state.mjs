@@ -1,7 +1,8 @@
+import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {mediaOK,charts,digest,poster} from './rules.mjs'
+import {openFilms,mediaOK,charts,digest,poster} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -15,7 +16,11 @@ const allowedFilm=new Set('id title kind year alias area actors director descrip
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
-function guardUrl(url){
+function guardUrl(url,key,provider){
+ if(openFilms.has(url)){
+  assert(provider==='commons'&&openFilms.get(url)===key,'incorrect open film mapping')
+  return
+ }
  const u=new URL(url)
  assert(u.protocol==='https:'&&!u.search&&!u.hash&&!u.username&&!u.password&&/\.(?:m3u8|mp4)$/i.test(u.pathname),'bad media URL')
 }
@@ -54,7 +59,7 @@ export function validate(state,base){
   for(const ep of es){
    assert(!keys.has(ep.key)&&ep.key&&ep.lines.length>0,'invalid episode');keys.add(ep.key)
    for(const l of ep.lines){
-    validateKeys(l,allowedLine);guardUrl(l.url)
+    validateKeys(l,allowedLine);guardUrl(l.url,key,l.provider)
     if(!saved.has(l.url))assert(mediaOK(l.url,l.provider)&&l.state==='ok'&&l.width>0&&l.height>0,'unverified new stream')
    }
   }
@@ -93,6 +98,9 @@ export function persist(root,cache,base,state,publish){
  validate(state,base)
  mkdirSync(cache,{recursive:true})
  if(publish){
+  // Check the full candidate against its predecessor before filtering the release.
+  applySelection(state)
+  validate(state,state)
   state.catalog.quiet1080=quietSelection(state)
   state.catalog.quietWide=quietSelection(state,true)
   const parts=Object.fromEntries(buckets.map(k=>[k,{}]))

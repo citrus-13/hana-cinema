@@ -1,3 +1,4 @@
+import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -91,7 +92,7 @@ export function resultNew(state,tests,metrics,now){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
-  if(!mediaOK(ep.url,num)||globalUrls.has(ep.url))continue
+  if(excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url))continue
   let f=byId.get(x.id)
   if(x.localId){
    f=byFilm.get(x.localId)
@@ -105,6 +106,7 @@ export function resultNew(state,tests,metrics,now){
   const knownShort=x.id==='39016966'&&x.year==='2026'
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
   if(!f){
+   if(row.kind==='剧集'&&r.duration<900&&row.genres?.includes('短片'))continue
    f=makeFilm(row,x,now)
    // Do not create a second card when a legacy title has no rating ID yet.
    // Preserve the existing card and avoid guessing an ID for ambiguous films.
@@ -164,7 +166,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  // Avoid indefinite growth of the pending repair queue.
  for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
  state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
- const effective=stats.updated.length||stats.confirmed||stats.newLines||stats.down
+ const effective=stats.scoresUpdated||stats.updated.length||stats.confirmed||stats.newLines||stats.down
  const publish=Boolean(job.publish&&effective)
  if(publish)state.catalog.publishedAt=Math.max(now,Date.now())
  stats.publish=publish;stats.queued=state.queue.length

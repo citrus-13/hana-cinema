@@ -1,3 +1,5 @@
+import {refreshRatings} from './update-ratings.mjs'
+import {excluded} from './selection.mjs'
 import {providers,charts,acceptable,poster,fits,norm,digest,safeLabel} from './rules.mjs'
 import {fetchFeed} from './feeds.mjs'
 
@@ -13,6 +15,7 @@ export async function subject(row){
  const tv=isSeries(row)
  const r=await fetch('https://m.douban.com/rexxar/api/v2/'+(tv?'tv':'movie')+'/'+row.subjectId,{
    headers:{Referer:'https://m.douban.com/movie/subject/'+row.subjectId+'/'},redirect:'error',signal:AbortSignal.timeout(6000)})
+ if([400,403,429].includes(r.status))throw Error('subject lookups unavailable')
  if(!r.ok||Number(r.headers.get('content-length'))>2000000)return
  const doc=await r.json()
  const v=Number(doc.rating?.value)
@@ -43,7 +46,7 @@ export function lookup(catalog){
 export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSubject=subject,wait=delay}={}){
  const idx=lookup(state.catalog)
  const known=new Map(state.catalog.films.map(f=>[f.id,f]))
- const active=idx.entries.filter(x=>x.year&&(!x.film||!known.get(x.film.id)?.verified))
+ const active=idx.entries.filter(x=>!excluded(x)&&x.year&&(!x.film||!known.get(x.film.id)?.verified))
  // Search every unfilled chart slot daily. Smaller rotations supplement the six-hour charts.
  const rotate=(arr,n)=>arr.length?arr.slice(n%arr.length).concat(arr.slice(0,n%arr.length)):[]
  const lower=idx.entries.filter(x=>x.film&&known.get(x.film.id)?.verified&&known.get(x.film.id).height<1080)
@@ -67,7 +70,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const requested=new Set(), deferred=[]
  let collected=0
  function consider(row,p,x){
-  if(!x||!acceptable(row,p.line))return
+  if(!x||excluded(x)||excluded(row)||!acceptable(row,p.line))return
   if(x.localId){
    // Without a subject ID require the original title, release year, category
    // and either a credited person or a unique exact multi-episode count.
@@ -123,11 +126,16 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   }
  }))
  let budget=plan.dry?0:12
+ if(!plan.dry){
+  const review=await refreshRatings(state,now,lookupSubject,wait)
+  budget=review.paused?0:budget-review.attempted
+  stats.scoresUpdated=review.changed
+ }
  const added=new Map(),attempted=new Set()
  for(const {row,p} of deferred){
   if(!attempted.has(row.subjectId)&&budget>0){
    attempted.add(row.subjectId);budget--
-   try{const x=await lookupSubject(row);if(x)added.set(row.subjectId,x)}catch{}
+   try{const x=await lookupSubject(row);if(x)added.set(row.subjectId,x)}catch{budget=0}
    await wait(400)
   }
   consider(row,p,added.get(row.subjectId))

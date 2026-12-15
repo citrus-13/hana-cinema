@@ -159,3 +159,71 @@ test('Prefer measured clean UHD and FHD. Keep 1920-wide scope cuts separate from
  assert.deepEqual(quietSelection(s),[])
  assert.deepEqual(quietSelection(s,true),['a'])
 })
+
+test('Only reviewed alternate open film files are accepted',()=>{
+ const film='https://upload.wikimedia.org/wikipedia/commons/0/02/Glass_Half_-_Blender_Open_Movie-full_movie.webm'
+ assert(mediaOK(film,'commons'))
+ assert(!mediaOK(film,'23'))
+ assert(!mediaOK(film+'?redirect=x','commons'))
+ assert(!mediaOK(film.replace('Glass_Half','Other'),'commons'))
+})
+
+import {catalogExclusions,excluded} from './selection.mjs'
+import {applySelection} from './apply-selection.mjs'
+test('Keep unrated premieres, full feature films and short films. Reject low ratings and off-topic versions.',()=>{
+ for(const film of [{title:'新电影',rate:''},{title:'电影',rating:'5.0'},{title:'半满半空',genres:'动画,短片'},{title:'色，戒',rating:'8.6',genres:'剧情,情色'}])assert(!excluded(film))
+ for(const film of [{title:'片名',rate:'4.9'},{title:'片名',rating:'4.5'},{genres:'爽文短剧'},{title:'片名—抢先版'},{title:'《片名》独家特辑'},{kind:'体育',title:'联赛 A vs B'}])assert(excluded(film))
+})
+test('Keep distinct subjects and remove only the redundant edition of a title',()=>{
+ const films=[{id:'a',title:'A B',year:'2015',kind:'电影'},{id:'b',title:'AB',year:'2015',kind:'电影',doubanId:'987654'},{id:'c',title:'AB',year:'2015',kind:'电影',doubanId:'987655'}]
+ assert.deepEqual([...catalogExclusions(films).keys()],['a'])
+})
+test('Publication removes excluded streams and chart links without changing the original ranks',()=>{
+ const state=initial()
+ state.catalog.films=[{id:'hidden',title:'非正片',genres:'短剧'}]
+ state.items.hidden=[{}]
+ state.catalog.board.movie[0].film={id:'hidden'}
+ const rank=state.catalog.board.movie[0].rank
+ applySelection(state)
+ assert.equal(state.catalog.board.movie[0].rank,rank)
+ assert(!state.catalog.board.movie[0].film)
+ assert.deepEqual(state.items,{})
+ assert.equal(state.catalog.films.length,0)
+})
+
+test('Low scores and short dramas cannot enter through a cached queue. At exactly five eligibility is retained.',()=>{
+ const s=initial(),m=metrics()
+ resultNew(s,[{q:{...q,x:{...q.x,rate:'4.9'}},r:ok},{q:{...q,row:{...q.row,genres:'短剧'}},r:ok}],m,when)
+ assert.equal(s.catalog.films.length,0)
+ resultNew(s,[{q:{...q,x:{...q.x,rate:'5.0'}},r:ok}],m,when)
+ assert.equal(s.catalog.films.length,1)
+})
+test('Rating and short drama filters do not renumber the Douban chart',()=>{
+ const s=initial()
+ s.catalog.board.movie=[{...x,rank:1,rate:'4.8'},{...x,id:'2222222',rank:2,rate:'5.0'}]
+ applySelection(s)
+ assert.deepEqual(s.catalog.board.movie.filter(t=>!excluded(t)).map(t=>t.rank),[2])
+ assert(!s.catalog.board.movie[0].cover)
+})
+import {refreshRatings} from './update-ratings.mjs'
+test('Previously unrated films are rechecked only by confirmed subject, name and year',async()=>{
+ const state=initial()
+ const f={id:'a',title:'样片',doubanId:'5000000',year:'2025',episodeCount:1,verified:1,kind:'电影'}
+ state.catalog.films=[f]
+ const check=(id,title='样片',rate='4.4')=>refreshRatings(state,when,async()=>({id,title,rate,year:'2025'}),async()=>{})
+ await check('5000001')
+ await check('5000000','同名异片')
+ assert.equal(f.rating,undefined)
+ await check('5000000')
+ assert.equal(f.rating,'4.4')
+ await check('5000000','样片','')
+ assert.equal(f.rating,'4.4')
+ applySelection(state)
+ assert.equal(state.catalog.films.length,0)
+})
+test('Short serials are distinguished from the same name in another year and from animated films',()=>{
+ assert(excluded({title:'卿本佳人',kind:'剧集',year:'2024'}))
+ assert(!excluded({title:'卿本佳人',kind:'剧集',year:'2016'}))
+ assert(excluded({title:'测试·动态漫画',kind:'动漫'}))
+ assert(!excluded({title:'长篇动画电影',kind:'动漫'}))
+})
