@@ -26,7 +26,13 @@ export function lookup(catalog){
  const entries=chartEntries(catalog.board)
  for(const x of entries){byId.set(x.id,x);exact.set(norm(x.title)+'|'+x.year,x)}
  for(const f of catalog.films){
-  if(!f.doubanId||byId.has(f.doubanId))continue
+  if(!f.doubanId){
+   if(!f.year||f.credit||f.kind==='体育'||/成人版|里番|枪版|抢先/.test(f.title+' '+f.genres))continue
+   const x={id:'local-'+f.id,localId:f.id,title:f.title,year:f.year,film:{id:f.id},tv:f.episodeCount>1||f.kind==='剧集'||f.kind==='综艺'}
+   byId.set(x.id,x)
+   continue
+  }
+  if(byId.has(f.doubanId))continue
   const x={id:f.doubanId,title:f.title,year:f.year,rate:f.rating,film:{id:f.id},tv:f.episodeCount>1||f.kind==='剧集'||f.kind==='综艺'}
   byId.set(x.id,x)
   const k=norm(f.title)+'|'+f.year
@@ -44,30 +50,51 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const repairs=Object.keys(state.retry||{}).map(id=>idx.byId.get(id)).filter(Boolean)
  const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
  const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
- const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...pending,...upgrades]).slice(0,plan.daily?115:30)
+ const gaps=[...idx.byId.values()].filter(x=>x.film&&!known.get(x.film.id)?.verified)
+ const library=plan.dry?[]:rotate(gaps,Math.floor(now/10800000)*7).slice(0,plan.daily?24:7)
+ // Even after the first success, rotate through verified legacy titles for
+ // higher resolution or versions without recognized insertions.
+ const improve=plan.dry?[]:[...idx.byId.values()].filter(x=>{
+  const f=known.get(x.film?.id)
+  if(!f?.verified||f.credit||f.kind==='体育')return false
+  const lines=state.items[f.id]?.flatMap(e=>e.lines).filter(l=>l.state==='ok')||[]
+  return lines.length>0&&!lines.some(l=>l.width>=1920&&l.height>=800&&l.adSignals===0)
+ })
+ const better=rotate(improve,Math.floor(now/10800000)*10).slice(0,10)
+ const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...library,...pending,...upgrades,...better]).slice(0,plan.daily?145:40)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
- const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000).map(q=>[q.ep.url,q]))
+ const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
  let collected=0
  function consider(row,p,x){
-  if(!x||!fits(row,x,x.tv)||!acceptable(row,p.line))return
+  if(!x||!acceptable(row,p.line))return
+  if(x.localId){
+   // Without a subject ID require the original title, release year, category
+   // and either a credited person or a unique exact multi-episode count.
+   const f=known.get(x.localId)
+   if(!f||f.doubanId||norm(row.title)!==norm(f.title)||row.year!==f.year||f.kind!==row.kind)return
+   const overlap=(a,b)=>String(a||'').split(/[、,，/|]/).map(norm).some(s=>s.length>1&&!['未知','佚名','不详'].includes(s)&&norm(b).includes(s))
+   const sameSeries=f.episodeCount>=3&&f.episodeCount===row.episodes.length&&norm(f.title).length>=4
+   if(!sameSeries&&!overlap(f.actors,row.actors)&&!overlap(f.director,row.director))return
+   if(!x.tv&&row.episodes.length!==1)return
+  }else if(!fits(row,x,x.tv))return
   const existing=x.film&&state.items[x.film.id]
-  const order=x.tv?row.episodes.slice().reverse():row.episodes
+  const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
   // Only release episodes that actually passed a playback test.
   const want=order.filter(ep=>!seen.has(ep.url)&&!queue.has(ep.url))
     .filter(ep=>{
       const same=existing?.find(z=>z.key===ep.key)
-      if(!same)return true
+      if(!same)return !x.localId
       return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id])
     })
   if(!want.length)return
   const newPart=ep=>!existing?.some(e=>e.key===ep.key)
   want.sort((a,b)=>Number(newPart(b))-Number(newPart(a)))
   if(x.tv&&!existing&&want.length>1)want.unshift(want.pop())
-  for(const ep of want.slice(0,x.tv?4:1)){
-   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===row.episodes[0]?4:0)+(p.line===13?3:p.line===12?2:1)
+  for(const ep of want.slice(0,x.localId?1:x.tv?4:1)){
+   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===row.episodes[0]?4:0)+(p.line===22||p.line===23?4:p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
-   queue.set(ep.url,{at:now,score,x:{id:x.id,title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv},
+   queue.set(ep.url,{at:now,score,x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv},
      row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},
      ep:{key:ep.key,title:safeLabel(ep.title,64),url:ep.url},num:p.line})
    collected++

@@ -30,5 +30,31 @@
     "upstreamFlag": "360zy",
     "flag": "360zy",
     "format": "JSON"
+  },
+  {
+    "line": 22,
+    "provider": "红牛资源",
+    "endpoint": "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/at/xml/",
+    "format": "XML",
+    "flag": "hnm3u8",
+    "upstreamFlag": "hnm3u8"
+  },
+  {
+    "line": 23,
+    "provider": "金鹰资源",
+    "endpoint": "https://jinyingzy.com/api.php/provide/vod",
+    "format": "JSON"
+  },
+  {
+    "line": 25,
+    "provider": "魔都资源",
+    "endpoint": "https://www.mdzyapi.com/api.php/provide/vod/",
+    "format": "JSON"
+  },
+  {
+    "line": 27,
+    "provider": "猫眼资源（站名）",
+    "endpoint": "https://api.maoyanapi.top/api.php/provide/vod",
+    "format": "JSON"
   }
 ]

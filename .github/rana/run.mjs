@@ -1,12 +1,12 @@
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {allowedHosts,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
-const trustedProviders=new Set(['8','10','12','13','15','19'])
+const trustedProviders=new Set(['10','19',...providers.map(p=>String(p.line))])
 const day=86400000
 function locations(state){
  const byId=new Map(),byFilm=new Map()
@@ -21,7 +21,10 @@ export function regular(state,job,now){
  for(const film of state.catalog.films){
   if(film.credit)continue
   let first=true
-  for(const ep of state.items[film.id]){
+  let fallback
+  const chosen=film.kind==='综艺'?[...state.items[film.id]].reverse():state.items[film.id]
+  for(const ep of chosen){
+   if(!episodeEligible(film,ep))continue
    for(const l of ep.lines){
     if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
     const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
@@ -29,21 +32,25 @@ export function regular(state,job,now){
      const list=first?primary:extras
      first=false
      list.push({film,ep,l,age})
-    }else if(film.doubanId&&age>=day&&ep===state.items[film.id][0])retries.push({film,ep,l,age})
+    }else if(!film.verified&&age>=day&&(!fallback||age>fallback.age)){
+     fallback={film,ep,l,age}
+    }
    }
+   if(!film.verified&&fallback)break
   }
+  if(fallback)retries.push(fallback)
  }
  for(const list of [primary,extras,retries])list.sort((a,b)=>b.age-a.age||a.film.id.localeCompare(b.film.id))
  if(job.dry||job.weekly&&job.publish){
   const sample=[]
-  for(const p of ['13','8','12','15']){
+  for(const p of trustedProviders){
    for(const c of [...primary,...extras].filter(x=>x.l.provider===p).slice(0,2))sample.push(c)
   }
   return sample
  }
  // Budget enough per slot for a daily round of active titles. Rotate alternates separately.
  const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
- return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.ceil(extras.length/7)),...retries.slice(0,6)]
+ return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
@@ -51,8 +58,15 @@ export function resultExisting(state,tests,metrics,now){
  const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
  for(const {film,ep,l,r} of tests){
   const k=digest(l.url)
-  const knownShort=film.doubanId==='39016966'&&film.year==='2026'
-  if(!checkPlayback(r,knownShort?'短片':film.kind,state.timings[k]||(knownShort?1762:0))){
+  const knownShort=film.doubanId==='39016966'&&film.year==='2026'?1762:
+    film.id==='6e96483022d9ddc10dc6'&&film.year==='2025'?1260:0
+  const shortSeries=episodic(film)&&l.state==='ok'&&(
+    state.timings[k]>0&&state.timings[k]<420||
+    state.items[film.id].some(item=>item.key!==ep.key&&item.lines.some(alt=>alt.provider===l.provider&&alt.state==='ok')))
+  if(!episodeEligible(film,ep))continue
+  if(!checkPlayback(r,knownShort?'短片':shortSeries?'短集':film.kind,state.timings[k]||knownShort)){
+   // Move past a broken draft line even when an entire provider is down.
+   if(l.state!=='ok')l.checkedAt=now
    if(!quorum||!successes.has(l.provider))continue
    const prior=state.misses[k]
    if(prior&&now-prior.stamp<16*3600000)continue
@@ -79,8 +93,14 @@ export function resultNew(state,tests,metrics,now){
   const {ep,x,row,num}=q
   if(!mediaOK(ep.url,num)||globalUrls.has(ep.url))continue
   let f=byId.get(x.id)
+  if(x.localId){
+   f=byFilm.get(x.localId)
+   if(!f||f.doubanId||x.id!=='local-'+f.id||f.title!==x.title||f.year!==x.year||!episodeEligible(f,ep))continue
+  }
   if(f&&(f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
+  if(x.localId&&!entry)continue
+  if(f&&!episodeEligible(f,ep))continue
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
@@ -100,6 +120,7 @@ export function resultNew(state,tests,metrics,now){
   }
   const line=toLine(row,ep,num,r,now)
   const prev=entry.lines[0]
+  if(/^(?:TC|CAM|抢先版)/i.test(entry.title)&&ep.title)entry.title=ep.title
   const ranked=orderLines([...entry.lines,line])
   if(ranked.filter(l=>l.state==='ok').indexOf(line)>=3)continue
   // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
@@ -151,7 +172,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / 4，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
  return stats
 }

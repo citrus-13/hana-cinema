@@ -4,6 +4,8 @@ const matches=(durations,pattern)=>durations.length===pattern.length && duration
 export function knownBreak(provider,durations,first=false){
  const p=String(provider),duration=durations.reduce((a,b)=>a+b,0)
  if(p==='12')return [[4,4,4,4,3],[4,4,4,4,3.88],[4,4,4,4,4,1]].some(a=>matches(durations,a))
+ if(p==='25')return matches(durations,[3,3,5,3,3,.64])||matches(durations,[3.333,1.667,1.667,2.933,1.667,1.667,1.667,1.667,1.3])
+ if(p==='27')return matches(durations,[5,5,3.2])
  if(p==='19')return first&&matches(durations,[5.84858])
  if(p==='8')return matches(durations,[3,3,5,3,3,.64])
  if(p==='13'||p==='15')return Math.abs(duration-17.567)<.02 && (matches(durations,[4,4,4,4,1.5667])||matches(durations,[5,5,5,2.567])||matches(durations,[7.9333,8.3333,1.3]))
@@ -20,6 +22,7 @@ export function identifyBreaks(provider,fragments){
  if(groups.length<2)return []
  const result=[]
  for(const [i,group] of groups.entries()){
+  if(['25','27'].includes(String(provider))&&(i===0||i===groups.length-1))continue
   if(String(provider)==='12'&&(i===0||i===groups.length-1||group[0].start<300))continue
   if(group.length>12||!knownBreak(provider,group.map(s=>s.duration),i===0))continue
   const start=group[0].start,end=group.at(-1).start+group.at(-1).duration
@@ -30,7 +33,10 @@ export function identifyBreaks(provider,fragments){
 export function compareLines(a,b){
  const state={ok:0,unknown:1,bad:2}
  const resolution=x=>(x.height||0)*(x.width||0)
- const grade=x=>x.height>=2000?5:x.height>=1400?4:x.height>=1000||x.width>=1900?3:x.height>=700||x.width>=1260?2:x.height?1:0
+ const grade=x=>{
+  const long=Math.max(x.width||0,x.height||0),short=Math.min(x.width||0,x.height||0)
+  return long>=3800&&short>=1500?5:long>=2500&&short>=1050?4:short>=1000||long>=1900&&short>=700?3:short>=700||long>=1260&&short>=500?2:short?1:0
+ }
  const order=x=>({0:0,13:1,15:2,8:3,19:4,10:6}[x.provider]??5)
  return state[a.state]-state[b.state] || grade(b)-grade(a) ||
   (a.adSignals??0)-(b.adSignals??0)||resolution(b)-resolution(a)||

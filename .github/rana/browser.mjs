@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { identifyBreaks } from './quality.mjs'
 
 const require = createRequire(import.meta.url)
-const extraPortHosts = new Set(['play.ly166.com', 'kkzycdn.com'])
+const extraPorts = new Map([['play.ly166.com','65'],['kkzycdn.com','65'],['hnts.ymuuy.com','65'],['c.baisiweiting.com','18443']])
 const blockedSuffix = /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|test|invalid|example|onion)$/i
 const fail = error => ({ ok: false, width: 0, height: 0, adSignals: 0, bitrate: 0, ms: 0, duration: 0, error })
 const integer = (value, fallback, low, high) => Number.isFinite(value) ? Math.min(high, Math.max(low, Math.floor(value))) : fallback
@@ -36,12 +36,12 @@ export function createRequestPolicy(allowedHosts = []) {
       const url = new URL(value)
       return url.protocol === 'https:' && !url.username && !url.password && !url.hash
         && hosts.has(url.hostname) && hostname(url.hostname) !== null
-        && (!url.port || url.port === '443' || url.port === '65' && extraPortHosts.has(url.hostname))
+        && (!url.port || url.port === '443' || extraPorts.get(url.hostname) === url.port)
     } catch { return false }
   }
   return {
     hosts: [...hosts], allows,
-    cspSources: [...hosts].flatMap(host => [`https://${host}`, ...(extraPortHosts.has(host) ? [`https://${host}:65`] : [])]).join(' '),
+    cspSources: [...hosts].flatMap(host => [`https://${host}`, ...(extraPorts.has(host) ? [`https://${host}:${extraPorts.get(host)}`] : [])]).join(' '),
   }
 }
 

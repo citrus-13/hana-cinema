@@ -5,11 +5,13 @@ import {compareLines} from './quality.mjs'
 export const providers=JSON.parse(readFileSync(new URL('./providers.json',import.meta.url)))
 export const charts=['movie','tv','fresh','showing','top250']
 const sourceHosts={
-  8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com'],
+  8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com','cdn.ryplay10.com','cdn.ryplay11.com','cdn4.ryplay4.com','cdn9.ryplay9.com','svip.ryplay15.com','svip.ryplay16.com'],
   13:['play.ly166.com:65'],15:['vod1.maowushi.com','vod2.maowushi.com','vod.guoluche.com','vod.360zyx.vip'],
+  22:['hn.bfvvs.com'],23:['hd.kuktxu.com'],27:['play.maoyanplay.top'],
+  25:['play.modujx10.com','play.modujx11.com','play.modujx13.com','play.modujx15.com','play.modujx14.com','play.modujx16.com','play.modujx17.com'],
   10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
 }
-export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['kkzycdn.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
+export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
@@ -20,7 +22,7 @@ export const mediaOK=(s,p)=>{
  }catch{return false}
 }
 export const poster=s=>/^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i.test(s||'')?s:''
-const exclude=/预告|解说|花絮|片段|精华版|抢先|枪版|尝鲜|偷拍|试看|影评|插曲|泄露|伴奏|成人片|无码|情色|伦理|写真集|短剧|漫剧|色情|AV女优|演唱会|高清版TC|(?:^|[\s【[(（-])(?:TC|TS|CAM|HDCAM|HDTC)(?:版|中字|\W|$)|https?:|www\.|微信|加群|下注|赌博|博彩|棋牌|娱乐城|vx[:：]/i
+const exclude=/预告|解说|花絮|片段|精华版|抢先|枪版|尝鲜|偷拍|试看|影评|插曲|泄露|伴奏|成人片|成人版|里番|无码|情色|伦理|写真集|短剧|漫剧|色情|AV女优|演唱会|高清版TC|(?:^|[\s【[(（-])(?:TC|TS|CAM|HDCAM|HDTC)(?:版|中字|\W|$)|https?:|www\.|微信|加群|下注|赌博|博彩|棋牌|娱乐城|vx[:：]/i
 // Editions rejected during manual review must stay out on rediscovery.
 const rejectedEditions=new Set(['15-4262','8-9704','13-22643','8-39459','13-28054','15-24029','15-16967','15-12684','13-41666'])
 export function acceptable(row,num){
@@ -40,8 +42,17 @@ export function fits(row,target,tv){
 export function checkPlayback(r,kind,prior=0){
  if(!r?.ok||![r.width,r.height,r.ms,r.duration,r.adSignals].every(Number.isFinite))return false
  if(r.width<320||r.height<180||r.width>8192||r.height>8192||r.adSignals<0||r.adSignals>99||r.ms<0)return false
- if(r.duration<(kind==='电影'?3600:420)||r.duration>8*3600)return false
+ if(r.duration<(kind==='电影'?3600:kind==='短集'?45:420)||r.duration>8*3600)return false
  return !prior||r.duration>=prior*.88&&r.duration<=prior*1.17
+}
+// These legacy entries have conflicting credits or the wrong release year.
+const disputed=new Set(['08988bf74ef7ba7227b8','5a9e83178c80052eeea1','55353ed76899d490c35b','b7b8fcd58dd880444411','756f4c02cb104540740b','b6c08fa3e13238676547','123555df0456557ca0da','ba9a7b1c6e8ccddb103a'])
+export function episodeEligible(f,ep){
+ if(disputed.has(f.id))return false
+ return !/先导片|回顾特辑|番外|花絮|预告|解说|抢先|枪版|尝鲜|片段|试播|成人版|里番|(?:^|[^a-z])(?:TC|HDCAM|CAM)(?:[^a-z]|$)/i.test([f.title,f.genres,ep.title].join(' '))
+}
+export function episodic(f){
+ return f.episodeCount>1&&['剧集','动漫'].includes(f.kind)
 }
 export function toLine(row,ep,num,r,at){
  return {url:ep.url,provider:String(num),label:providers.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}

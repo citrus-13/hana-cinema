@@ -77,3 +77,48 @@ test('The previously reviewed 29 minute special stays eligible, other short clip
  resultNew(state,[{q:special,r:clip}],m,when)
  assert.equal(state.catalog.films.length,1)
 })
+
+import {regular} from './run.mjs'
+import {createRequestPolicy} from './browser.mjs'
+import {identifyBreaks} from './quality.mjs'
+import {episodeEligible,providers} from './rules.mjs'
+test('All eight catalog sources have explicit host and port boundaries',()=>{
+ assert.equal(providers.length,8)
+ const pol=createRequestPolicy(['hnts.ymuuy.com','c.baisiweiting.com','hn.bfvvs.com'])
+ assert(pol.allows('https://hnts.ymuuy.com:65/a.ts'))
+ assert(pol.allows('https://c.baisiweiting.com:18443/a.ts'))
+ assert(!pol.allows('https://hnts.ymuuy.com:18443/a.ts'))
+ assert(!pol.allows('https://hn.bfvvs.com:65/a.ts'))
+ assert(!mediaOK('https://hn.bfvvs.com/feature.m3u8',23))
+ assert(mediaOK('https://hn.bfvvs.com/feature.m3u8',22))
+})
+test('Legacy films without a rating ID rotate and never acquire a fabricated ID',async()=>{
+ const state=initial(),m=metrics()
+ const id='aa012345678901234567',film={id,title:'另一个片名',kind:'电影',year:'2026',episodeCount:1,actors:'张三',verified:0}
+ state.catalog.films=[film]
+ const l={url,provider:'8',state:'unknown'}
+ state.items[id]=[{...ep,lines:[l]}]
+ const review=regular(state,plan('discover'),when)
+ assert.equal(review[0].film,film)
+ resultExisting(state,[{...review[0],r:{ok:false}}],m,when)
+ assert.equal(l.checkedAt,when)
+ const alt={...row,subjectId:'',actors:'张三',title:film.title,episodes:[{...ep,url:url.replace('feature','alt')}]}
+ await discover(state,plan('discover'),m,when,{fetcher:async(p,o)=>p.line===8&&o.mode==='search'?[alt]:[],wait:async()=>{}})
+ assert.equal(state.queue.length,1)
+ resultNew(state,[{q:state.queue[0],r:ok}],m,when+1)
+ assert.equal(film.verified,1)
+ assert.equal(state.catalog.films.length,1)
+ assert.equal(film.doubanId,undefined)
+ assert.equal(film.rating,undefined)
+ assert(!episodeEligible(film,{title:'TC中字'}))
+ assert(!episodeEligible(film,{title:'第01集预告片'}))
+})
+test('Only provider-specific internal insertion signatures count',()=>{
+ for(const [provider,pattern] of [['27',[5,5,3.2]],['25',[3,3,5,3,3,.64]]]){
+  const fragments=[{cc:0,start:0,duration:620},...pattern.map((duration,i)=>({cc:1,start:620+i*5,duration})),{cc:2,start:658,duration:510}]
+  assert.equal(identifyBreaks(provider,fragments).length,1)
+  assert.equal(identifyBreaks('23',fragments).length,0)
+  assert.equal(identifyBreaks(provider,fragments.slice(1)).length,0)
+  assert.equal(identifyBreaks(provider,fragments.slice(0,-1)).length,0)
+ }
+})
