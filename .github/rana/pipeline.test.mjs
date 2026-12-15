@@ -122,3 +122,19 @@ test('Only provider-specific internal insertion signatures count',()=>{
   assert.equal(identifyBreaks(provider,fragments.slice(0,-1)).length,0)
  }
 })
+
+import {quietSelection} from './state.mjs'
+test('The high definition filter requires zero signals on the default line, not an unplayed alternative',()=>{
+ const film={id:'f',verified:1,kind:'电影'}
+ const line={state:'ok',height:1080,width:1920,adSignals:0}
+ const ep={key:'1',title:'正片',lines:[line]}
+ const arg={catalog:{films:[film]},items:{f:[ep]}}
+ assert.deepEqual(quietSelection(arg),['f'])
+ for(const delta of [{state:'unknown'},{width:720},{height:816},{adSignals:undefined},{adSignals:1}]){
+  ep.lines=[{...line,...delta},line]
+  assert.deepEqual(quietSelection(arg),[])
+ }
+ film.kind='综艺'
+ arg.items.f.push({...ep,key:'2',lines:[line]})
+ assert.deepEqual(quietSelection(arg),['f'])
+})
