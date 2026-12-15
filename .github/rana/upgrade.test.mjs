@@ -21,3 +21,16 @@ test('Review unknown first-episode alternatives even after another source passed
  assert.equal(tested.filter(e=>e.l===alt).length,1)
  assert.equal(regular(s,{dry:true},Date.now()).some(e=>e.l===alt),false)
 })
+import {mediaOK,bunnyFallback,openFilms,sampled,orderLines} from './rules.mjs'
+test('The open 4K movie and fallback are pinned to the reviewed URLs',()=>{
+ const src=[...openFilms].find(([,id])=>id==='6b433fbf2493732e4c84')[0]
+ assert(mediaOK(src,'commons')&&mediaOK(bunnyFallback,'0'))
+ assert(!mediaOK(src+'?x=1','commons')&&!mediaOK(bunnyFallback+'?x=1','0'))
+ assert(sampled({url:src})&&!sampled({url:src+'?x=1'}))
+ const full={...line,url:src,width:4000,height:2250}
+ const scope={...line,width:3840,height:1608}
+ assert.equal(orderLines([line,scope,full])[0],full)
+ assert.equal(quietHD(f,scope),true)
+ assert.equal(upgradeGoal(f,[{lines:[scope]}]),'uhd')
+ assert.equal(quietHD(f,full),true)
+})

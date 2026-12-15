@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {firstPlayable,flagged,sampled,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {bunnyFallback,firstPlayable,flagged,sampled,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -11,12 +11,13 @@ const write=(p,v)=>{writeFileSync(p+'.partial',JSON.stringify(v));renameSync(p+'
 export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Object.assign({},...buckets.map(k=>read(join(root,'items',k+'.json'))))})
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
-const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','banners'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
+const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','banners','uhd'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
 const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
 function guardUrl(url,key,provider){
+ if(url===bunnyFallback)assert(key==='6b433fbf2493732e4c84'&&provider==='0','incorrect open film fallback')
  if(openFilms.has(url)){
   assert(provider==='commons'&&openFilms.get(url)===key,'incorrect open film mapping')
   return
@@ -111,7 +112,7 @@ export function persist(root,cache,base,state,publish){
   // Check the full candidate against its predecessor before filtering the release.
   applySelection(state)
   validate(state,state)
-  const banners={},screened=new Set()
+  const banners={},screened=new Set(),uhd={}
   for(const f of state.catalog.films){
    const eps=state.items[f.id]
    for(const ep of eps){
@@ -122,8 +123,13 @@ export function persist(root,cache,base,state,publish){
      ep.lines=orderLines(ep.lines)
     }
    }
-   if(sampled(firstPlayable(f,eps)?.lines[0]))screened.add(f.id)
+   const line=firstPlayable(f,eps)?.lines[0]
+   if(sampled(line))screened.add(f.id)
+   if(line?.state==='ok'&&line.width>=3840&&line.height>=1500){
+    uhd[f.id]={width:line.width,height:line.height,adSignals:line.adSignals,overlay:flagged(f,line),sampled:sampled(line)}
+   }
   }
+  state.catalog.uhd=uhd
   state.catalog.banners=banners
   state.catalog.quiet1080=quietSelection(state)
   state.catalog.screened1080=state.catalog.quiet1080.filter(id=>screened.has(id))
