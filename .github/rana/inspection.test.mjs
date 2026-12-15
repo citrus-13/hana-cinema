@@ -1,0 +1,49 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readBase,inspectedFilms} from './state.mjs'
+import {inspected,flagged,sampled,mediaOK} from './rules.mjs'
+import {compact} from './lite.mjs'
+import {existsSync} from 'node:fs'
+const root=existsSync('dist/catalog.json')?'dist':existsSync('catalog.json')?'.':new URL('../../',import.meta.url).pathname
+const base=readBase(root)
+test('Inspected list can only be derived from the exact selected stream',()=>{
+ const selected=inspectedFilms(base)
+ assert.deepEqual(selected,base.catalog.inspectedFilms)
+ for(const [id,q] of Object.entries(selected)){
+  const f=base.catalog.films.find(t=>t.id===id)
+  const l=base.items[id][0].lines[0]
+  assert.equal(f.episodeCount,1)
+  assert(inspected(l)&&sampled(l)&&!flagged(f,l)&&mediaOK(l.url,l.provider))
+  assert.equal(l.state,'ok');assert.equal(l.adSignals,0)
+  assert(q.width>=1920&&q.height>=700)
+  assert.equal(q.checkedAt,l.checkedAt)
+  assert((q.height>=1080?base.catalog.screened1080:base.catalog.quietWide).includes(id))
+ }
+})
+test('Changed, unavailable, low-resolution and interrupted streams lose their selection',()=>{
+ const id=Object.keys(base.catalog.inspectedFilms)[0]
+ if(!id)return
+ const film=base.catalog.films.find(f=>f.id===id)
+ const first=base.items[id][0].lines[0]
+ for(const patch of [{url:first.url+'-new'},{state:'bad'},{state:'unknown'},{width:1280},{height:540},{adSignals:1}]){
+  const item={catalog:{films:[film]},items:{[id]:[{title:'正片',lines:[{...first,...patch}]}]}}
+  assert.deepEqual(inspectedFilms(item),{})
+ }
+})
+test('Lite fallback retains the checked stream for each inspected feature',()=>{
+ const data=compact(base)
+ for(const id of Object.keys(data.inspectedFilms)){
+  assert.equal(data.standby[id][0].lines[0].url,base.items[id][0].lines[0].url)
+  if(!data.uhd[id])assert.equal(data.standby[id][0].lines.length,1)
+ }
+})
+test('A faster unreviewed alternate cannot displace an inspected 1080p stream',async()=>{
+ const {orderLines}=await import('./rules.mjs')
+ const id=Object.keys(base.catalog.inspectedFilms).find(id=>base.catalog.inspectedFilms[id].height===1080)
+ if(!id)return
+ const l=base.items[id][0].lines[0],alternate={...l,url:l.url+'-other',ms:1,bitrate:9000000}
+ assert.equal(orderLines([alternate,l])[0],l)
+ const uhd={...alternate,width:3840,height:2160}
+ assert.equal(orderLines([l,uhd])[0],uhd)
+ assert.equal(orderLines([{...l,adSignals:2},alternate])[0],alternate)
+})

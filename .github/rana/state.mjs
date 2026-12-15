@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -11,7 +11,7 @@ const write=(p,v)=>{writeFileSync(p+'.partial',JSON.stringify(v));renameSync(p+'
 export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Object.assign({},...buckets.map(k=>read(join(root,'items',k+'.json'))))})
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
-const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','banners','uhd'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
+const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','inspectedFilms','banners','uhd'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
 const allowedFilm=new Set('id title kind year alias language area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals sizeBytes'.split(' '))
 const id=/^[a-f0-9]{20}$/
@@ -112,6 +112,16 @@ export function quietSelection({catalog,items},wide=false){
   return f.verified&&!flagged(f,line)&&line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
  }).map(f=>f.id)
 }
+export function inspectedFilms({catalog,items}){
+ const result={}
+ for(const f of catalog.films){
+  if(!f.verified||f.episodeCount!==1)continue
+  const l=firstPlayable(f,items[f.id])?.lines[0]
+  if(l?.state==='ok'&&inspected(l)&&!flagged(f,l)&&l.width>=1920&&l.height>=700&&l.adSignals===0)
+   result[f.id]={width:l.width,height:l.height,checkedAt:l.checkedAt}
+ }
+ return result
+}
 export function persist(root,cache,base,state,publish){
  validate(state,base)
  mkdirSync(cache,{recursive:true})
@@ -140,6 +150,7 @@ export function persist(root,cache,base,state,publish){
      ...(eps.length>1?{episodes:eps.filter(e=>e.lines.some(measured)).length}:{})}
    }
   }
+  state.catalog.inspectedFilms=inspectedFilms(state)
   state.catalog.uhd=uhd
   state.catalog.banners=banners
   state.catalog.quiet1080=quietSelection(state)

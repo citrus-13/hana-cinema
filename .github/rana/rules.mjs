@@ -85,9 +85,16 @@ export function episodic(f){
 export function toLine(row,ep,num,r,at){
  return {url:ep.url,provider:String(num),label:providers.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}
 }
+// Within the same clean HD tier, use the reviewed edition before a latency tie-break.
+function inspectionOrder(a,b){
+ if(a.adSignals!==0||b.adSignals!==0||a.width!==1920||b.width!==1920||
+    !(a.height>=700&&a.height<=1080&&b.height>=700&&b.height<=1080)||(a.height===1080)!==(b.height===1080))return 0
+ return Number(inspected(b))-Number(inspected(a))||
+  (inspected(a)&&inspected(b)?Number(a.label?.includes('配音')||false)-Number(b.label?.includes('配音')||false):0)
+}
 export function orderLines(lines){
  const sorted=[...lines].sort((a,b)=>a.state===b.state
-  ? Number(overlay(a))-Number(overlay(b))||compareLines(a,b)
+  ? Number(overlay(a))-Number(overlay(b))||inspectionOrder(a,b)||compareLines(a,b)
   : compareLines(a,b)), seen=new Set()
  return sorted.filter(l=>{
   if(seen.has(l.url))return false
@@ -149,6 +156,9 @@ export function firstPlayable(f,eps=[]){
 // Keep checks scoped to a single stream URL. A replacement has to be screened again.
 const review=JSON.parse(readFileSync(new URL('./reviews.json',import.meta.url)))
 const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)
+// Only individually checked URLs can appear in the ten-point selection.
+const extendedHashes=new Set(review.extended||[])
+export const inspected=l=>!!l?.url&&extendedHashes.has(digest(l.url))&&sampled(l)
 const holdHashes=new Set(review.hold)
 export const onHold=url=>holdHashes.has(digest(url))||blockedHashes.has(digest(url))
 const overlay=l=>Boolean(l?.url&&blockedHashes.has(digest(l.url)))

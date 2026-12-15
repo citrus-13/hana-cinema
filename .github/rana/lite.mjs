@@ -9,8 +9,8 @@ import assert from 'node:assert/strict'
 export function compact({catalog,items}){
  const standby={}
  for(const f of catalog.films){
-  if(!catalog.uhd?.[f.id])continue
-  const eps=items[f.id].map(e=>({...e,lines:e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))}))
+  if(!catalog.uhd?.[f.id]&&!catalog.inspectedFilms?.[f.id])continue
+  const eps=items[f.id].map(e=>({...e,lines:e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url)).slice(0,catalog.uhd?.[f.id]?undefined:1)}))
   if(eps.length&&eps.every(e=>e.lines.length))standby[f.id]=eps
  }
  return {...catalog,films:catalog.films.map(f=>({...f,description:f.credit||f.language?f.description:'',backdrop:f.credit||f.language?f.backdrop:''})),standby}
