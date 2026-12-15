@@ -1,7 +1,7 @@
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
@@ -106,7 +106,9 @@ export function resultNew(state,tests,metrics,now){
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
   if(!f){
    f=makeFilm(row,x,now)
-   if(byFilm.has(f.id))continue
+   // Do not create a second card when a legacy title has no rating ID yet.
+   // Preserve the existing card and avoid guessing an ID for ambiguous films.
+   if(byFilm.has(f.id)||state.catalog.films.some(old=>old.year===f.year&&norm(old.title)===norm(f.title)&&!old.doubanId))continue
    state.catalog.films.push(f);state.items[f.id]=[]
    byId.set(x.id,f);byFilm.set(f.id,f);metrics.added++
   }

@@ -138,3 +138,10 @@ test('The high definition filter requires zero signals on the default line, not 
  arg.items.f.push({...ep,key:'2',lines:[line]})
  assert.deepEqual(quietSelection(arg),['f'])
 })
+test('A normalized title already present without a subject is not added as a duplicate from staging',()=>{
+ const state=initial(),m=metrics()
+ state.catalog.films.push({id:'22334455667788990000',year:x.year,title:'示例 电影',kind:'电影',verified:0})
+ resultNew(state,[{q,r:ok}],m,when)
+ assert.equal(state.catalog.films.length,1)
+ assert.equal(state.catalog.films[0].doubanId,undefined)
+})

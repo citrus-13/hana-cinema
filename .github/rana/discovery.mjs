@@ -78,6 +78,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    if(!sameSeries&&!overlap(f.actors,row.actors)&&!overlap(f.director,row.director))return
    if(!x.tv&&row.episodes.length!==1)return
   }else if(!fits(row,x,x.tv))return
+  if(!x.localId&&!x.film&&state.catalog.films.some(f=>!f.doubanId&&f.year===x.year&&norm(f.title)===norm(x.title)))return
   const existing=x.film&&state.items[x.film.id]
   const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
   // Only release episodes that actually passed a playback test.
