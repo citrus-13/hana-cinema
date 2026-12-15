@@ -29,7 +29,12 @@ export const mediaOK=(s,p)=>{
   return s.length<800&&s===u.href&&u.protocol==='https:'&&sourceHosts[p]?.includes(u.host)&&!u.username&&!u.password&&!/[?#@\\]/.test(s)&&/^\/[a-zA-Z0-9._/-]+\.m3u8$/i.test(u.pathname)
  }catch{return false}
 }
-export const poster=s=>/^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i.test(s||'')?s:''
+const posterPatterns=[
+ /^https:\/\/(?:img\.bdzyimg1\.com|www\.mdzypic\.com)\/upload\/vod\/\d{8}-\d{1,2}\/[a-f0-9]{32}\.jpg$/i,
+ /^https:\/\/image\.jinyingimg\.com\/cover\/[0-9a-f]{32,64}\.(?:jpe?g|png|webp)$/i,
+ /^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i
+]
+export const poster=s=>typeof s==='string'&&posterPatterns.some(pattern=>pattern.test(s))?s:''
 const exclude=/预告|解说|花絮|片段|精华版|抢先|枪版|尝鲜|偷拍|试看|影评|插曲|泄露|伴奏|成人片|成人版|里番|无码|情色|伦理|写真集|短剧|漫剧|色情|AV女优|演唱会|高清版TC|(?:^|[\s【[(（-])(?:TC|TS|CAM|HDCAM|HDTC)(?:版|中字|\W|$)|https?:|www\.|微信|加群|下注|赌博|博彩|棋牌|娱乐城|vx[:：]/i
 // Editions rejected during manual review must stay out on rediscovery.
 const rejectedEditions=new Set(['15-4262','8-9704','13-22643','8-39459','13-28054','15-24029','15-16967','15-12684','13-41666'])

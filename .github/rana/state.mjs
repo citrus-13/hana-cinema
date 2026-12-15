@@ -12,7 +12,7 @@ export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Obje
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
 const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'||k==='quietWide'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
-const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere'.split(' '))
+const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
@@ -43,11 +43,17 @@ export function validate(state,base){
    if(x.film)assert(current.get(x.film.id)?.doubanId===x.id&&Object.keys(x.film).length===1,'chart linked to wrong subject')
   })
  }
+ const ranked=new Set()
  const previousPass=base.catalog.films.filter(f=>f.verified).length
  assert(catalog.films.filter(f=>f.verified).length>=previousPass*.95,'unexpected loss of working films')
  assert(catalog.board.top250.filter(x=>current.get(x.film?.id)?.verified).length>=240,'sudden Top 250 regression')
  for(const [key,f] of current){
   validateKeys(f,allowedFilm)
+  if('tvTopRank' in f){
+   const rank=f.tvTopRank
+   assert(f.kind==='剧集'&&Number.isInteger(rank)&&rank>=1&&rank<=250&&/^\d{5,10}$/.test(f.doubanId)&&!ranked.has(rank),'invalid TV list entry')
+   ranked.add(rank)
+  }
   if('premiere' in f)assert(f.kind==='剧集'&&premiereDate(f.premiere),'invalid premiere')
   assert(id.test(key)&&f.title&&!f.views,'unpublishable film')
   if(!prev.has(key))assert(f.doubanId&&f.verified>0&&(!f.poster||poster(f.poster)),'new film not validated')

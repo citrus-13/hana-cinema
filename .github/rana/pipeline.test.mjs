@@ -264,3 +264,16 @@ test('New dramas carry confirmed premiere dates through discovery and block mini
  for(const title of ['卿本红尘却相宜','胜意昭华','夜玲珑','大事件2026'])assert(excluded({title,kind:'剧集',year:'2026',rate:'9.0'}))
  assert(!excluded({title:'大事件',kind:'电影',year:'2026'}))
 })
+import {poster} from './rules.mjs'
+test('Alternate TV artwork is limited to the exact HTTPS host and cover path',()=>{
+ const path='/cover/5124ec804c4633ad5e127f3f9543bc14.jpg'
+ const valid='https://image.jinyingimg.com'+path
+ assert.equal(poster(valid),valid)
+ for(const url of ['http://image.jinyingimg.com'+path,'https://image.jinyingimg.com.invalid'+path,valid+'?id=1',valid.replace('/cover/','/proxy/'),valid.replace('.jpg','.svg')])assert.equal(poster(url),'')
+})
+test('accept a fixed dated JPEG cover path only',()=>{
+ const valid='https://img.bdzyimg1.com/upload/vod/20250313-1/fe234f033ee4a47067520542a0486094.jpg'
+ assert.equal(poster(valid),valid)
+ assert.equal(poster(valid.replace('img.bdzyimg1','www.mdzypic')),valid.replace('img.bdzyimg1','www.mdzypic'))
+ for(const url of [valid+'?v=1',valid.replace('https','http'),valid.replace('.com/','.com.invalid/'),valid.replace('/vod/','/proxy/'),valid.replace('.jpg','.svg')])assert.equal(poster(url),'')
+})
