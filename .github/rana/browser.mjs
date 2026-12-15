@@ -50,8 +50,9 @@ export async function installRequestGuard(session, policy, onBlocked = () => {})
   const paused = async event => {
     if (disposed) return
     const { requestId, request, resourceType } = event
-    const allowed = policy.allows(request.url) && ['GET', 'HEAD'].includes(request.method)
-      && ['XHR', 'Fetch', 'Media'].includes(resourceType)
+    const read = ['GET', 'HEAD'].includes(request.method) && ['XHR', 'Fetch', 'Media'].includes(resourceType)
+    const corsCheck = request.method === 'OPTIONS' && resourceType === 'Preflight'
+    const allowed = policy.allows(request.url) && (read || corsCheck)
     if (!allowed) {
       onBlocked()
       try { await session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }) } catch {}
@@ -241,8 +242,8 @@ async function probeOne(browser, target, policy, bundle, timeout) {
   } catch { return fail(blocked ? 'blockedRequest' : 'browserProbeFailed') }
   finally {
     clearTimeout(deadline)
-    if (disposeGuard) await disposeGuard()
     if (context) await context.close().catch(() => {})
+    if (disposeGuard) await disposeGuard()
   }
 }
 

@@ -121,11 +121,12 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  attach(state.catalog)
  await (deps.discover||discover)(state,job,stats,now)
  const review=regular(state,job,now)
- const pending=takeCandidates(state,job.dry?2:job.daily?42:job.charts?32:18)
+ const pending=takeCandidates(state,job.dry?2:job.daily?60:job.charts?40:20)
  const targets=[...review.map(t=>t.l),...pending.map(q=>({url:q.ep.url,provider:String(q.num)}))]
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const results=targets.length?await run(targets.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
  if(results.length!==targets.length)throw Error('Incomplete playback reports')
+ stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>x.film).length]]))
  stats.tested=targets.length;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  console.log('Checks',JSON.stringify(stats))
@@ -142,6 +143,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const publish=Boolean(job.publish&&effective)
  if(publish)state.catalog.publishedAt=now
  stats.publish=publish;stats.queued=state.queue.length
+ if(job.publish&&stats.feeds===0&&stats.updated.length===0)throw Error('No reliable directory available')
  stats.films=state.catalog.films.length
  stats.verified=state.catalog.films.filter(f=>f.verified).length
  validate(state,base)

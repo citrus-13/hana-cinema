@@ -44,7 +44,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const repairs=Object.keys(state.retry||{}).map(id=>idx.byId.get(id)).filter(Boolean)
  const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
  const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
- const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...pending,...upgrades]).slice(0,55)
+ const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...pending,...upgrades]).slice(0,plan.daily?115:30)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
@@ -63,8 +63,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   if(!want.length)return
   const newPart=ep=>!existing?.some(e=>e.key===ep.key)
   want.sort((a,b)=>Number(newPart(b))-Number(newPart(a)))
+  if(x.tv&&!existing&&want.length>1)want.unshift(want.pop())
   for(const ep of want.slice(0,x.tv?4:1)){
-   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(p.line===13?3:p.line===12?2:1)
+   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===row.episodes[0]?4:0)+(p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
    queue.set(ep.url,{at:now,score,x:{id:x.id,title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv},
      row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},
