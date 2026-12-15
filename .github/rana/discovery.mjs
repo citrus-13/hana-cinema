@@ -1,0 +1,120 @@
+import {providers,charts,acceptable,poster,fits,norm,digest,safeLabel} from './rules.mjs'
+import {fetchFeed} from './feeds.mjs'
+
+const delay=n=>new Promise(resolve=>setTimeout(resolve,n))
+export const unique=arr=>[...new Set(arr)]
+function distinct(rows){return [...new Map(rows.map(x=>[x.id,x])).values()]}
+export function chartEntries(board){
+ return distinct(charts.flatMap(t=>board[t].map(x=>({...x,tv:t==='tv'}))))
+}
+const isSeries=row=>['综艺','剧集'].includes(row.kind)||row.episodes.length>1
+export async function subject(row){
+ if(!/^\d{5,10}$/.test(row.subjectId))return
+ const tv=isSeries(row)
+ const r=await fetch('https://m.douban.com/rexxar/api/v2/'+(tv?'tv':'movie')+'/'+row.subjectId,{
+   headers:{Referer:'https://m.douban.com/movie/subject/'+row.subjectId+'/'},redirect:'error',signal:AbortSignal.timeout(6000)})
+ if(!r.ok||Number(r.headers.get('content-length'))>2000000)return
+ const doc=await r.json()
+ const v=Number(doc.rating?.value)
+ if(String(doc.id)!==row.subjectId||!doc.title||doc.is_released===false)return
+ const entry={id:row.subjectId,title:safeLabel(doc.title,90),year:String(doc.year||''),tv,
+    rate:v>0&&v<=10?v.toFixed(1):'',cover:poster(doc.pic?.normal||doc.cover?.url)}
+ return fits(row,entry,tv)?entry:null
+}
+export function lookup(catalog){
+ const byId=new Map(),exact=new Map()
+ const entries=chartEntries(catalog.board)
+ for(const x of entries){byId.set(x.id,x);exact.set(norm(x.title)+'|'+x.year,x)}
+ for(const f of catalog.films){
+  if(!f.doubanId||byId.has(f.doubanId))continue
+  const x={id:f.doubanId,title:f.title,year:f.year,rate:f.rating,film:{id:f.id},tv:f.episodeCount>1||f.kind==='剧集'||f.kind==='综艺'}
+  byId.set(x.id,x)
+  const k=norm(f.title)+'|'+f.year
+  if(!exact.has(k))exact.set(k,x)
+ }
+ return {byId,exact,entries}
+}
+export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSubject=subject,wait=delay}={}){
+ const idx=lookup(state.catalog)
+ const known=new Map(state.catalog.films.map(f=>[f.id,f]))
+ const active=idx.entries.filter(x=>x.year&&(!x.film||!known.get(x.film.id)?.verified))
+ // Search every unfilled chart slot daily. Smaller rotations supplement the six-hour charts.
+ const rotate=(arr,n)=>arr.length?arr.slice(n%arr.length).concat(arr.slice(0,n%arr.length)):[]
+ const lower=idx.entries.filter(x=>x.film&&known.get(x.film.id)?.verified&&known.get(x.film.id).height<1080)
+ const repairs=Object.keys(state.retry||{}).map(id=>idx.byId.get(id)).filter(Boolean)
+ const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
+ const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
+ const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...pending,...upgrades]).slice(0,55)
+ const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
+ const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000).map(q=>[q.ep.url,q]))
+ const requested=new Set(), deferred=[]
+ let collected=0
+ function consider(row,p,x){
+  if(!x||!fits(row,x,x.tv)||!acceptable(row,p.line))return
+  const existing=x.film&&state.items[x.film.id]
+  const order=x.tv?row.episodes.slice().reverse():row.episodes
+  // Only release episodes that actually passed a playback test.
+  const want=order.filter(ep=>!seen.has(ep.url)&&!queue.has(ep.url))
+    .filter(ep=>{
+      const same=existing?.find(z=>z.key===ep.key)
+      if(!same)return true
+      return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id])
+    })
+  if(!want.length)return
+  const newPart=ep=>!existing?.some(e=>e.key===ep.key)
+  want.sort((a,b)=>Number(newPart(b))-Number(newPart(a)))
+  for(const ep of want.slice(0,x.tv?4:1)){
+   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(p.line===13?3:p.line===12?2:1)
+   const {kind,area,genres,actors,director,title,year,subjectId}=row
+   queue.set(ep.url,{at:now,score,x:{id:x.id,title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv},
+     row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},
+     ep:{key:ep.key,title:safeLabel(ep.title,64),url:ep.url},num:p.line})
+   collected++
+  }
+ }
+ await Promise.all(providers.map(async p=>{
+  let errors=0
+  const jobs=[{mode:'latest',page:1}]
+  if(!plan.dry)jobs.push({mode:'latest',page:2})
+  for(const x of desired)jobs.push({mode:'search',query:x.title,target:x})
+  for(const task of jobs){
+   if(errors>=3)break
+   const start=Date.now()
+   try{
+    const rows=await fetcher(p,{...task,timeoutMs:7500})
+    if(rows.length&&task.mode==='latest')requested.add(p.line)
+    for(const row of rows){
+     if(!acceptable(row,p.line))continue
+     const x=task.target||idx.byId.get(row.subjectId)||idx.exact.get(norm(row.title)+'|'+row.year)
+     if(x)consider(row,p,x)
+     else if(task.mode==='latest'&&row.subjectId&&Number(row.year)>=new Date(now).getUTCFullYear()-1)deferred.push({row,p})
+    }
+   }catch{errors++;stats.feedErrors++}
+   if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
+  }
+ }))
+ let budget=plan.dry?0:12
+ const added=new Map(),attempted=new Set()
+ for(const {row,p} of deferred){
+  if(!attempted.has(row.subjectId)&&budget>0){
+   attempted.add(row.subjectId);budget--
+   try{const x=await lookupSubject(row);if(x)added.set(row.subjectId,x)}catch{}
+   await wait(400)
+  }
+  consider(row,p,added.get(row.subjectId))
+ }
+ stats.feeds=requested.size;stats.newCandidates=collected;stats.gaps=active.length
+ // Bound both the private staging data and the amount of media fetched at each check.
+ state.queue=[...queue.values()].sort((a,b)=>b.score-a.score||a.at-b.at).slice(0,550)
+}
+export function takeCandidates(state,limit){
+ const ordered=[],counts=new Map()
+ for(let n=0;n<3;n++)for(const q of state.queue){
+   const key=q.x.id
+   if(ordered.length>=limit)break
+   if((counts.get(key)||0)!==n||ordered.includes(q))continue
+   if(q.x.tv===false&&n===2)continue
+   counts.set(key,n+1);ordered.push(q)
+ }
+ return ordered
+}

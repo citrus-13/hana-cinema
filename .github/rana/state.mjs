@@ -1,0 +1,89 @@
+// Public metadata only. The runner must never read a local library or viewing history.
+import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {mediaOK,charts,digest,poster} from './rules.mjs'
+import assert from 'node:assert/strict'
+
+const buckets=Array.from('0123456789abcdef')
+const read=p=>JSON.parse(readFileSync(p,'utf8'))
+const write=(p,v)=>{writeFileSync(p+'.partial',JSON.stringify(v));renameSync(p+'.partial',p)}
+export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Object.assign({},...buckets.map(k=>read(join(root,'items',k+'.json'))))})
+const fingerprint=state=>digest(JSON.stringify(state.catalog)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
+const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId'.split(' '))
+const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
+const id=/^[a-f0-9]{20}$/
+const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
+function guardUrl(url){
+ const u=new URL(url)
+ assert(u.protocol==='https:'&&!u.search&&!u.hash&&!u.username&&!u.password&&/\.(?:m3u8|mp4)$/i.test(u.pathname),'bad media URL')
+}
+export function validate(state,base){
+ const {catalog,items}=state
+ const prev=new Map(base.catalog.films.map(f=>[f.id,f]))
+ const current=new Map(catalog.films.map(f=>[f.id,f]))
+ assert.equal(current.size,catalog.films.length)
+ assert.equal(current.size,Object.keys(items).length)
+ assert(current.size>=prev.size&&current.size<=prev.size+180,'implausible catalog size')
+ for(const [key,f] of prev)assert(current.get(key)?.title===f.title&&current.get(key).year===f.year,'existing title missing or changed edition')
+ const counts={movie:50,tv:20,top250:250,fresh:50}
+ for(const t of charts){
+  const rows=catalog.board[t]
+  if(t==='showing')assert(rows.length>0&&rows.length<=250)
+  else assert.equal(rows.length,counts[t])
+  assert.equal(new Set(rows.map(x=>x.id)).size,rows.length)
+  rows.forEach((x,i)=>{
+   assert(x.rank===i+1&&/^\d{5,10}$/.test(x.id)&&x.title.length>0,'broken chart')
+   if(x.film)assert(current.get(x.film.id)?.doubanId===x.id&&Object.keys(x.film).length===1,'chart linked to wrong subject')
+  })
+ }
+ const previousPass=base.catalog.films.filter(f=>f.verified).length
+ assert(catalog.films.filter(f=>f.verified).length>=previousPass*.95,'unexpected loss of working films')
+ assert(catalog.board.top250.filter(x=>current.get(x.film?.id)?.verified).length>=240,'sudden Top 250 regression')
+ for(const [key,f] of current){
+  validateKeys(f,allowedFilm)
+  assert(id.test(key)&&f.title&&!f.views,'unpublishable film')
+  if(!prev.has(key))assert(f.doubanId&&f.verified>0&&(!f.poster||poster(f.poster)),'new film not validated')
+  const es=items[key]
+  assert(es.length===f.episodeCount&&es.length>0,'incomplete episodes')
+  const old=base.items[key]||[]
+  const saved=new Set(old.flatMap(e=>e.lines.map(l=>l.url)))
+  assert(es.length>=old.length,'lost episode')
+  const keys=new Set()
+  for(const ep of es){
+   assert(!keys.has(ep.key)&&ep.key&&ep.lines.length>0,'invalid episode');keys.add(ep.key)
+   for(const l of ep.lines){
+    validateKeys(l,allowedLine);guardUrl(l.url)
+    if(!saved.has(l.url))assert(mediaOK(l.url,l.provider)&&l.state==='ok'&&l.width>0&&l.height>0,'unverified new stream')
+   }
+  }
+  assert(old.every(e=>keys.has(e.key)),'missing episode')
+ }
+ const body=JSON.stringify({catalog,items})
+ assert(!/\/Users\/|(?:127\.0\.0\.1|localhost):[0-9]+|Bearer [A-Za-z0-9]|X-Amz-Signature|\.sqlite|gh[pousr]_[A-Za-z0-9]{20}/i.test(body),'nonpublic data')
+ return true
+}
+export function restore(root,cache){
+ const base=readBase(root)
+ const file=join(cache,'snapshot.json')
+ if(existsSync(file)){
+  try{
+   const saved=read(file)
+   if(saved.version===3&&saved.base===fingerprint(base)&&Date.now()-saved.savedAt<3*86400000){
+    validate(saved.state,base)
+    return {base,state:saved.state,warm:true}
+   }
+  }catch{console.log('Ignoring incompatible staging data')}
+ }
+ return {base,state:{...structuredClone(base),misses:{},timings:{},queue:[],retry:{}},warm:false}
+}
+export function persist(root,cache,base,state,publish){
+ validate(state,base)
+ mkdirSync(cache,{recursive:true})
+ if(publish){
+  const parts=Object.fromEntries(buckets.map(k=>[k,{}]))
+  for(const [k,v] of Object.entries(state.items))parts[k[0]][k]=v
+  for(const k of buckets)write(join(root,'items',k+'.json'),parts[k])
+  write(join(root,'catalog.json'),state.catalog)
+ }
+ write(join(cache,'snapshot.json'),{version:3,base:fingerprint(publish?state:base),savedAt:Date.now(),state})
+}

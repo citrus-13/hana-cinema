@@ -1,0 +1,158 @@
+import {appendFileSync} from 'node:fs'
+import {resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {allowedHosts,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {readBase,validate,restore,persist} from './state.mjs'
+import {refreshCharts} from './charts.mjs'
+import {discover,takeCandidates} from './discovery.mjs'
+
+const trustedProviders=new Set(['8','10','12','13','15','19'])
+const day=86400000
+function locations(state){
+ const byId=new Map(),byFilm=new Map()
+ for(const f of state.catalog.films){
+  if(f.doubanId&&(!byId.has(f.doubanId)||byId.get(f.doubanId).verified<f.verified))byId.set(f.doubanId,f)
+  byFilm.set(f.id,f)
+ }
+ return {byId,byFilm}
+}
+export function regular(state,job,now){
+ const primary=[],extras=[],retries=[]
+ for(const film of state.catalog.films){
+  if(film.credit)continue
+  let first=true
+  for(const ep of state.items[film.id]){
+   for(const l of ep.lines){
+    if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
+    const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
+    if(l.state==='ok'){
+     const list=first?primary:extras
+     first=false
+     list.push({film,ep,l,age})
+    }else if(film.doubanId&&age>=day&&ep===state.items[film.id][0])retries.push({film,ep,l,age})
+   }
+  }
+ }
+ for(const list of [primary,extras,retries])list.sort((a,b)=>b.age-a.age||a.film.id.localeCompare(b.film.id))
+ if(job.dry||job.weekly&&job.publish){
+  const sample=[]
+  for(const p of ['13','8','12','15']){
+   for(const c of [...primary,...extras].filter(x=>x.l.provider===p).slice(0,2))sample.push(c)
+  }
+  return sample
+ }
+ // Budget enough per slot for a daily round of active titles. Rotate alternates separately.
+ const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
+ return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.ceil(extras.length/7)),...retries.slice(0,6)]
+}
+export function resultExisting(state,tests,metrics,now){
+ const affected=new Set()
+ const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
+ const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
+ for(const {film,ep,l,r} of tests){
+  const k=digest(l.url)
+  if(!checkPlayback(r,film.kind,state.timings[k]||0)){
+   if(!quorum||!successes.has(l.provider))continue
+   const prior=state.misses[k]
+   if(prior&&now-prior.stamp<16*3600000)continue
+   state.misses[k]={stamp:now,count:(prior?.count||0)+1}
+   if(film.doubanId)state.retry[film.doubanId]=now
+   if(state.misses[k].count>=2){l.state='bad';l.checkedAt=now;affected.add(film);metrics.down++}
+   continue
+  }
+  delete state.misses[k]
+  state.timings[k]=r.duration
+  Object.assign(l,{state:'ok',ms:Math.round(r.ms),height:r.height,width:r.width,checkedAt:now,bitrate:Math.round(r.bitrate||0),adSignals:r.adSignals})
+  affected.add(film);metrics.confirmed++
+ }
+ for(const film of affected){
+  const eps=state.items[film.id]
+  for(const ep of eps)ep.lines=orderLines(ep.lines)
+  summarize(film,eps)
+ }
+}
+export function resultNew(state,tests,metrics,now){
+ const {byId,byFilm}=locations(state)
+ const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
+ for(const {q,r} of tests){
+  const {ep,x,row,num}=q
+  if(!mediaOK(ep.url,num)||globalUrls.has(ep.url))continue
+  let f=byId.get(x.id)
+  if(f&&(f.year!==x.year||!x.tv&&f.episodeCount>1))continue
+  let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
+  const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
+  if(!checkPlayback(r,x.tv?'剧集':'电影',prior))continue
+  if(!f){
+   f=makeFilm(row,x,now)
+   if(byFilm.has(f.id))continue
+   state.catalog.films.push(f);state.items[f.id]=[]
+   byId.set(x.id,f);byFilm.set(f.id,f);metrics.added++
+  }
+  const es=state.items[f.id]
+  if(!entry){
+   if(!x.tv&&es.length)continue
+   entry={key:ep.key,title:x.tv?ep.title:'正片',lines:[]}
+   es.push(entry);metrics.episodes++
+   es.sort((a,b)=>a.key.localeCompare(b.key,'zh-Hans',{numeric:true}))
+   f.updated=now
+  }
+  const line=toLine(row,ep,num,r,now)
+  const prev=entry.lines[0]
+  const ranked=orderLines([...entry.lines,line])
+  if(ranked.filter(l=>l.state==='ok').indexOf(line)>=3)continue
+  // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
+  entry.lines=ranked
+  if(prev&&ranked[0]===line)metrics.upgraded++
+  metrics.newLines++
+  globalUrls.add(line.url);state.timings[digest(line.url)]=r.duration
+  delete state.retry[x.id]
+  summarize(f,es)
+ }
+ attach(state.catalog)
+}
+export async function maintain(root,cache,mode,now=Date.now(),deps={}){
+ const job=plan(mode,now)
+ const {base,state,warm}=restore(root,cache)
+ const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
+ if(job.charts){
+  const b=await (deps.charts||refreshCharts)(state.catalog.board,{weekly:job.weekly,now})
+  state.catalog.board=b.board;stats.updated=b.updated;stats.failed=b.failed
+ }
+ attach(state.catalog)
+ await (deps.discover||discover)(state,job,stats,now)
+ const review=regular(state,job,now)
+ const pending=takeCandidates(state,job.dry?2:job.daily?42:job.charts?32:18)
+ const targets=[...review.map(t=>t.l),...pending.map(q=>({url:q.ep.url,provider:String(q.num)}))]
+ const run=deps.probe||(await import('./browser.mjs')).probeBatch
+ const results=targets.length?await run(targets.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
+ if(results.length!==targets.length)throw Error('Incomplete playback reports')
+ stats.tested=targets.length;stats.startAndSeek=results.filter(x=>x.ok).length
+ stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
+ console.log('Checks',JSON.stringify(stats))
+ if(!stats.feeds&&!stats.updated.length)throw Error('All metadata requests failed, last publication retained')
+ if(review.length>=5&&review.filter((_,i)=>results[i].ok).length===0)throw Error('Playback checks unavailable, last publication retained')
+ resultExisting(state,review.map((t,i)=>({...t,r:results[i]})),stats,now)
+ resultNew(state,pending.map((q,i)=>({q,r:results[review.length+i]})),stats,now)
+ const attempted=new Set(pending.map(q=>q.ep.url))
+ state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
+ // Avoid indefinite growth of the pending repair queue.
+ for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
+ state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
+ const effective=stats.updated.length||stats.confirmed||stats.newLines||stats.down
+ const publish=Boolean(job.publish&&effective)
+ if(publish)state.catalog.publishedAt=now
+ stats.publish=publish;stats.queued=state.queue.length
+ stats.films=state.catalog.films.length
+ stats.verified=state.catalog.films.filter(f=>f.verified).length
+ validate(state,base)
+ if(!job.dry)persist(root,cache,base,state,publish)
+ console.log('Summary',JSON.stringify(stats))
+ if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / 4，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+ if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
+ return stats
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+ if(!process.env.RANA_CACHE)throw Error('Missing isolated staging directory')
+ await maintain(process.env.RANA_ROOT||process.cwd(),process.env.RANA_CACHE,process.argv[2]||'check')
+}

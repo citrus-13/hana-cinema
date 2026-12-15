@@ -1,0 +1,62 @@
+// Each group must be bounded by discontinuities (or an endpoint). Ordinary
+// fragments and unrecognized transitions are never treated as advertisements.
+const matches=(durations,pattern)=>durations.length===pattern.length && durations.every((d,i)=>Math.abs(d-pattern[i])<.025)
+export function knownBreak(provider,durations,first=false){
+ const p=String(provider),duration=durations.reduce((a,b)=>a+b,0)
+ if(p==='12')return [[4,4,4,4,3],[4,4,4,4,3.88],[4,4,4,4,4,1]].some(a=>matches(durations,a))
+ if(p==='19')return first&&matches(durations,[5.84858])
+ if(p==='8')return matches(durations,[3,3,5,3,3,.64])
+ if(p==='13'||p==='15')return Math.abs(duration-17.567)<.02 && (matches(durations,[4,4,4,4,1.5667])||matches(durations,[5,5,5,2.567])||matches(durations,[7.9333,8.3333,1.3]))
+ if(p==='10')return [[4.8667,3.3333,5.6,2.8667,2.9667],[6.0333,3.3333,5.7667,2.2333]].some(a=>matches(durations,a))
+ return false
+}
+export function identifyBreaks(provider,fragments){
+ if(!fragments||fragments.length<2)return []
+ const groups=[]
+ for(const f of fragments){
+  if(!groups.length||f.cc!==groups.at(-1)[0].cc)groups.push([])
+  groups.at(-1).push(f)
+ }
+ if(groups.length<2)return []
+ const result=[]
+ for(const [i,group] of groups.entries()){
+  if(String(provider)==='12'&&(i===0||i===groups.length-1||group[0].start<300))continue
+  if(group.length>12||!knownBreak(provider,group.map(s=>s.duration),i===0))continue
+  const start=group[0].start,end=group.at(-1).start+group.at(-1).duration
+  if(Number.isFinite(start)&&Number.isFinite(end)&&end>start)result.push({start,end})
+ }
+ return result
+}
+export function compareLines(a,b){
+ const state={ok:0,unknown:1,bad:2}
+ const resolution=x=>(x.height||0)*(x.width||0)
+ const grade=x=>x.height>=2000?5:x.height>=1400?4:x.height>=1000||x.width>=1900?3:x.height>=700||x.width>=1260?2:x.height?1:0
+ const order=x=>({0:0,13:1,15:2,8:3,19:4,10:6}[x.provider]??5)
+ return state[a.state]-state[b.state] || grade(b)-grade(a) ||
+  (a.adSignals??0)-(b.adSignals??0)||resolution(b)-resolution(a)||
+  (b.bitrate||0)-(a.bitrate||0)|| (a.ms||999999)-(b.ms||999999) || order(a)-order(b)
+}
+
+// Native HLS does not expose a fragment list. Accept only complete media playlists
+// with an unambiguous VOD timeline. Check total length against the playing video.
+export function vodBreaks(provider, text, duration){
+ if(!Number.isFinite(duration)||duration<60||!text.trimStart().startsWith('#EXTM3U')||
+   !/^#EXT-X-ENDLIST\s*$/m.test(text)||/^#EXT-X-(?:STREAM-INF|I-FRAME|GAP|SKIP|PART|START|DATERANGE)/m.test(text))return null
+ const fragments=[]
+ let cc=0,start=0,pending=null
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.trim()
+  if(!line)continue
+  if(line==='#EXT-X-DISCONTINUITY'){if(pending!==null)return null;cc++;continue}
+  if(line.startsWith('#EXTINF:')){
+   if(pending!==null)return null
+   pending=Number(line.slice(8).split(',')[0])
+   if(!Number.isFinite(pending)||pending<=0)return null
+  }else if(!line.startsWith('#')){
+   if(pending===null)return null
+   fragments.push({cc,start,duration:pending});start+=pending;pending=null
+  }
+ }
+ if(pending!==null||!fragments.length||Math.abs(start-duration)>.75)return null
+ return identifyBreaks(provider,fragments)
+}

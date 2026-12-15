@@ -1,0 +1,34 @@
+[
+  {
+    "line": 8,
+    "provider": "iKun资源",
+    "endpoint": "https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8/at/json",
+    "upstreamFlag": "ikm3u8",
+    "flag": "ikm3u8",
+    "format": "JSON"
+  },
+  {
+    "line": 12,
+    "provider": "如意资源",
+    "endpoint": "https://cj.rycjapi.com/api.php/provide/vod/from/rym3u8/at/xml/",
+    "upstreamFlag": "rym3u8",
+    "flag": "rym3u8",
+    "format": "XML"
+  },
+  {
+    "line": 13,
+    "provider": "爱奇艺资源站（站名）",
+    "endpoint": "https://iqiyizyapi.com/api.php/provide/vod",
+    "upstreamFlag": "iqym3u8",
+    "flag": "iqym3u8",
+    "format": "JSON"
+  },
+  {
+    "line": 15,
+    "provider": "360资源站",
+    "endpoint": "https://360zyzz.com/api.php/provide/vod/at/json",
+    "upstreamFlag": "360zy",
+    "flag": "360zy",
+    "format": "JSON"
+  }
+]

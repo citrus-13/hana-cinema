@@ -1,0 +1,85 @@
+name: Rana library
+run-name: "Rana · ${{ inputs.mode || github.event.schedule }}"
+on:
+  schedule:
+    - cron: '23 4,10,16,22 * * *'
+      timezone: Europe/Paris
+    - cron: '23 1 * * *'
+      timezone: Europe/Paris
+    - cron: '23 13 * * *'
+      timezone: Europe/Paris
+    - cron: '23 7,19 * * *'
+      timezone: Europe/Paris
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run type (check is read only)
+        type: choice
+        default: check
+        options: [check, discover, charts, daily, publish, bootstrap]
+permissions: {}
+concurrency:
+  group: rana-library
+  cancel-in-progress: false
+
+jobs:
+  library:
+    if: github.ref == 'refs/heads/main' && github.repository == 'citrus-13/hana-cinema'
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Select the scheduled maintenance pass
+        id: schedule
+        env:
+          REQUEST: ${{ inputs.mode }}
+          TICK: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          case "$TICK" in
+            "23 4,10,16,22 * * *") mode=discover ;;
+            "23 1 * * *") mode=daily ;;
+            "23 13 * * *") mode=charts ;;
+            "23 7,19 * * *") mode=publish ;;
+            '') mode="${REQUEST:-check}" ;;
+            *) exit 2 ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "CHROME_BIN=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "RANA_CACHE=$RUNNER_TEMP/rana-stage" >> "$GITHUB_ENV"
+      - name: Install locked playback and parsing libraries
+        run: npm ci --prefix .github/rana --ignore-scripts --no-audit --no-fund
+      - name: Offline validation
+        run: node --test .github/rana/*.test.mjs
+      - name: Read last validated draft
+        if: steps.schedule.outputs.mode != 'check'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/rana-stage
+          key: rana-stage-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rana-stage-v3-
+      - name: Refresh and test playback
+        id: scan
+        env:
+          MODE: ${{ steps.schedule.outputs.mode }}
+        run: node .github/rana/run.mjs "$MODE"
+      - name: Publish reviewed public data only
+        if: steps.scan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/rana/publish.sh
+      - name: Save staged metadata
+        if: steps.schedule.outputs.mode != 'check'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/rana-stage
+          key: rana-stage-v3-${{ github.run_id }}-${{ github.run_attempt }}

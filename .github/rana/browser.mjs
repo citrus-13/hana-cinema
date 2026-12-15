@@ -1,0 +1,280 @@
+import { access, readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { isIP } from 'node:net'
+import { delimiter, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
+import { randomBytes } from 'node:crypto'
+import { identifyBreaks } from './quality.mjs'
+
+const require = createRequire(import.meta.url)
+const extraPortHosts = new Set(['play.ly166.com', 'kkzycdn.com'])
+const blockedSuffix = /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|test|invalid|example|onion)$/i
+const fail = error => ({ ok: false, width: 0, height: 0, adSignals: 0, bitrate: 0, ms: 0, duration: 0, error })
+const integer = (value, fallback, low, high) => Number.isFinite(value) ? Math.min(high, Math.max(low, Math.floor(value))) : fallback
+
+function hostname(value) {
+  if (typeof value !== 'string' || value.length > 253 || value !== value.trim()) return null
+  const host = value.toLowerCase()
+  if (isIP(host) || blockedSuffix.test(host) || !host.includes('.') || !/^[a-z0-9.-]+$/.test(host)) return null
+  if (host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null
+  return host
+}
+
+// Exported small helpers allow deterministic security tests without a browser.
+export function createRequestPolicy(allowedHosts = []) {
+  if (!Array.isArray(allowedHosts) || allowedHosts.length > 256) throw new TypeError('invalidAllowlist')
+  const hosts = new Set()
+  for (const value of allowedHosts) {
+    const host = hostname(value)
+    if (!host) throw new TypeError('invalidAllowlist')
+    hosts.add(host)
+  }
+  const allows = value => {
+    if (typeof value !== 'string' || value.length > 8192 || !/^https:\/\//.test(value) || /[\s\\\u0000-\u001f\u007f]/.test(value)) return false
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' && !url.username && !url.password && !url.hash
+        && hosts.has(url.hostname) && hostname(url.hostname) !== null
+        && (!url.port || url.port === '443' || url.port === '65' && extraPortHosts.has(url.hostname))
+    } catch { return false }
+  }
+  return {
+    hosts: [...hosts], allows,
+    cspSources: [...hosts].flatMap(host => [`https://${host}`, ...(extraPortHosts.has(host) ? [`https://${host}:65`] : [])]).join(' '),
+  }
+}
+
+export async function installRequestGuard(session, policy, onBlocked = () => {}) {
+  let disposed = false
+  const paused = async event => {
+    if (disposed) return
+    const { requestId, request, resourceType } = event
+    const allowed = policy.allows(request.url) && ['GET', 'HEAD'].includes(request.method)
+      && ['XHR', 'Fetch', 'Media'].includes(resourceType)
+    if (!allowed) {
+      onBlocked()
+      try { await session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }) } catch {}
+      return
+    }
+    // Apply this again to every redirected request. No ambient HTTP credentials.
+    const headers = Object.entries(request.headers ?? {})
+      .filter(([name]) => !/^(?:authorization|proxy-authorization|cookie|referer)$/i.test(name))
+      .map(([name, value]) => ({ name, value: String(value) }))
+    try { await session.send('Fetch.continueRequest', { requestId, headers }) }
+    catch { if (!disposed) onBlocked() }
+  }
+  session.on('Fetch.requestPaused', paused)
+  try { await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }) }
+  catch { session.off('Fetch.requestPaused', paused); throw new Error('guardUnavailable') }
+  return async () => {
+    disposed = true
+    session.off('Fetch.requestPaused', paused)
+    try { await session.send('Fetch.disable') } catch {}
+  }
+}
+
+async function executable(chromePath) {
+  const candidates = chromePath ? [chromePath] : (process.env.PATH ?? '').split(delimiter)
+    .filter(Boolean).flatMap(dir => ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].map(name => join(dir, name)))
+  for (const path of candidates) {
+    if (typeof path !== 'string' || !path || /[\u0000\r\n]/.test(path)) continue
+    try { await access(path, constants.X_OK); return path } catch {}
+  }
+  return null
+}
+
+// Runs on about:blank. Only the installed, pinned HLS bundle is injected.
+async function pageProbe({ url, provider, timeout }) {
+  const started = performance.now()
+  const elapsed = () => Math.round(performance.now() - started)
+  const video = document.createElement('video')
+  video.muted = true
+  video.defaultMuted = true
+  video.playsInline = true
+  video.preload = 'auto'
+  video.width = 640
+  video.height = 360
+  document.body.append(video)
+  let hls, done = false, firstPlaying = 0, adSignals = 0, bitrate = 0, frameHandle
+  let frames = 0, frameTime = 0, initialTime, target, previous = 0, seeked = false
+  let qualityWork = Promise.resolve(), qualityFailed = false
+  const hasFrameCallbacks = typeof video.requestVideoFrameCallback === 'function'
+  return new Promise(resolve => {
+    const finish = async error => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      clearInterval(poll)
+      const output = { ok: !error, width: video.videoWidth || 0, height: video.videoHeight || 0,
+        adSignals: 0, bitrate, ms: firstPlaying || elapsed(), duration: Number.isFinite(video.duration) ? video.duration : 0 }
+      if (frameHandle !== undefined) video.cancelVideoFrameCallback(frameHandle)
+      video.onerror = null
+      video.onplaying = null
+      video.onseeked = null
+      hls?.destroy()
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      video.remove()
+      await qualityWork
+      output.adSignals = adSignals
+      if (qualityFailed) error ||= 'qualityCheckFailed'
+      if (error) { output.ok = false; output.error = error }
+      resolve(output)
+    }
+    const timer = setTimeout(() => void finish('timeout'), timeout)
+    const decodedFrames = () => {
+      if (hasFrameCallbacks) return frames
+      const q = video.getVideoPlaybackQuality?.()
+      return q ? Math.max(0, q.totalVideoFrames - q.droppedVideoFrames) : 0
+    }
+    const poll = setInterval(() => {
+      if (done || video.paused || video.seeking || !video.videoWidth || !video.videoHeight) return
+      initialTime ??= video.currentTime
+      const count = decodedFrames()
+      if (target === undefined && count > 1 && video.currentTime > initialTime + 0.6) {
+        if (!Number.isFinite(video.duration) || video.duration < 3) { void finish('seekUnavailable'); return }
+        target = Math.min(video.duration * 0.35, 62)
+        if (Math.abs(target - video.currentTime) < 1) target = Math.min(video.currentTime + 2, video.duration - 0.8)
+        if (Math.abs(target - video.currentTime) < 0.7) { void finish('seekUnavailable'); return }
+        previous = count
+        seeked = false
+        try { video.currentTime = target } catch { void finish('seekFailed') }
+      } else if (target !== undefined && seeked && video.currentTime > target + 0.55
+        && count > previous + 1 && (!hasFrameCallbacks || frameTime > target + 0.3)) {
+        void finish()
+      }
+    }, 150)
+    video.onplaying = () => { firstPlaying ||= elapsed() }
+    video.onseeked = () => { seeked = true }
+    video.onerror = () => void finish(({ 1: 'playbackAborted', 2: 'mediaNetwork', 3: 'mediaDecode', 4: 'unsupportedMedia' })[video.error?.code] ?? 'mediaError')
+    if (hasFrameCallbacks) {
+      const frame = (_, metadata) => {
+        if (done) return
+        frames++
+        frameTime = metadata.mediaTime
+        frameHandle = video.requestVideoFrameCallback(frame)
+      }
+      frameHandle = video.requestVideoFrameCallback(frame)
+    }
+    const play = () => void video.play().catch(error => void finish(['NotAllowedError', 'SecurityError'].includes(error?.name) ? 'playbackBlocked' : 'playbackFailed'))
+    try {
+      if (/\.m3u8(?:[?#]|$)/i.test(url)) {
+        const Engine = window.Hls
+        if (!Engine?.isSupported()) { void finish('unsupportedMedia'); return }
+        hls = new Engine({ autoStartLoad: false, maxBufferLength: 4, maxMaxBufferLength: 6, maxBufferSize: 8000000,
+          capLevelToPlayerSize: false, enableWorker: false, lowLatencyMode: false, backBufferLength: 0,
+          manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 0 })
+        hls.on(Engine.Events.ERROR, (_, data) => {
+          if (data.fatal || ['manifestLoadError', 'levelLoadError', 'fragLoadError'].includes(data.details)) void finish('hlsError')
+        })
+        hls.on(Engine.Events.LEVEL_LOADED, (_, data) => {
+          if (done) return
+          const text = data.details.m3u8 || ''
+          const explicit = (text.match(/^#[^\r\n]*(?:\bCUE-OUT\b|\bSCTE35(?:-OUT|-IN|-CMD)?\b)[^\r\n]*/gim) ?? []).length
+          adSignals = Math.max(adSignals, explicit)
+          const fragments = data.details.fragments.map(({ cc, start, duration }) => ({ cc, start, duration }))
+          qualityWork = qualityWork.then(async () => {
+            try { adSignals = Math.max(adSignals, await window.ranaBreakCount(provider, fragments)) }
+            catch { qualityFailed = true }
+          })
+        })
+        hls.on(Engine.Events.MANIFEST_PARSED, () => {
+          if (done) return
+          const levels = hls.levels.map((level, index) => ({ level, index }))
+            .filter(({ level }) => level.supportedResult?.supported !== false
+              && (!level.videoCodec || MediaSource.isTypeSupported(`video/mp4; codecs="${level.videoCodec}"`))
+              && (!level.audioCodec || MediaSource.isTypeSupported(`audio/mp4; codecs="${level.audioCodec}"`)))
+            .sort((a, b) => b.level.width * b.level.height - a.level.width * a.level.height || b.level.bitrate - a.level.bitrate)
+          if (!levels.length) { void finish('unsupportedMedia'); return }
+          bitrate = Number.isFinite(levels[0].level.bitrate) ? levels[0].level.bitrate : 0
+          hls.startLevel = levels[0].index
+          hls.currentLevel = levels[0].index
+          hls.startLoad(0)
+          play()
+        })
+        hls.loadSource(url)
+        hls.attachMedia(video)
+      } else {
+        video.src = url
+        play()
+      }
+    } catch { void finish('probeError') }
+  })
+}
+
+async function probeOne(browser, target, policy, bundle, timeout) {
+  let context, disposeGuard, deadline, blocked = false
+  try {
+    context = await browser.newContext({ acceptDownloads: false, ignoreHTTPSErrors: false,
+      serviceWorkers: 'block', permissions: [], viewport: { width: 640, height: 360 } })
+    context.setDefaultTimeout(5000)
+    const page = await context.newPage()
+    context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}) })
+    const session = await context.newCDPSession(page)
+    disposeGuard = await installRequestGuard(session, policy, () => { blocked = true })
+    await session.send('Network.enable')
+    await session.send('Network.setCacheDisabled', { cacheDisabled: true })
+    await page.exposeFunction('ranaBreakCount', (provider, fragments) => {
+      if (provider !== target.provider || !Array.isArray(fragments) || fragments.length > 20000
+        || fragments.some(f => !f || ![f.cc, f.start, f.duration].every(Number.isFinite) || f.start < 0 || f.duration <= 0)) throw new Error('invalidQualityInput')
+      return identifyBreaks(provider, fragments).length
+    })
+    const nonce = randomBytes(18).toString('base64')
+    const csp = `default-src 'none'; script-src 'nonce-${nonce}'; connect-src ${policy.cspSources}; media-src blob: ${policy.cspSources}; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
+    await page.setContent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>Playback verification</title><body></body>`, { waitUntil: 'domcontentloaded', timeout: 5000 })
+    await page.evaluate(({ source, nonce }) => {
+      const script = document.createElement('script')
+      script.nonce = nonce
+      script.textContent = source
+      document.head.append(script)
+    }, { source: bundle, nonce })
+    const result = await Promise.race([
+      page.evaluate(pageProbe, { ...target, timeout }),
+      new Promise(resolve => { deadline = setTimeout(() => resolve(fail('timeout')), timeout + 2500) }),
+    ])
+    if (blocked) return { ...result, ok: false, error: 'blockedRequest' }
+    if (!result || ![result.width, result.height, result.adSignals, result.bitrate, result.ms, result.duration].every(Number.isFinite)
+      || result.ok && (!result.width || !result.height || result.duration <= 0)) return fail('invalidProbeResult')
+    return result
+  } catch { return fail(blocked ? 'blockedRequest' : 'browserProbeFailed') }
+  finally {
+    clearTimeout(deadline)
+    if (disposeGuard) await disposeGuard()
+    if (context) await context.close().catch(() => {})
+  }
+}
+
+export async function probeBatch(targets, { parallel = 3, timeout = 14000, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
+  if (!Array.isArray(targets)) return []
+  if (!targets.length) return []
+  let policy
+  try { policy = createRequestPolicy(allowedHosts) }
+  catch { return targets.map(() => fail('invalidAllowlist')) }
+  const results = targets.map(() => fail('invalidTarget'))
+  const queue = targets.map((target, index) => ({ target, index })).filter(({ target }) => target
+    && policy.allows(target.url) && ['string', 'number'].includes(typeof target.provider) && String(target.provider).length <= 80)
+  if (!queue.length) return results
+  const chrome = await executable(chromePath)
+  if (!chrome) { for (const { index } of queue) results[index] = fail('chromeUnavailable'); return results }
+  let browser
+  try {
+    const [{ chromium }, bundle] = await Promise.all([import('playwright-core'), readFile(require.resolve('hls.js/dist/hls.min.js'), 'utf8')])
+    browser = await chromium.launch({ executablePath: chrome, headless: true, chromiumSandbox: true, timeout: 15000,
+      env: { PATH: process.env.PATH ?? '', HOME: tmpdir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' },
+      args: ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
+        '--disable-breakpad', '--disable-crash-reporter', '--no-proxy-server'] })
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const { target, index } = queue[cursor++]
+        results[index] = await probeOne(browser, { url: target.url, provider: target.provider }, policy, bundle, integer(timeout, 14000, 1000, 30000))
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(queue.length, integer(parallel, 3, 1, 3)) }, worker))
+  } catch {
+    for (const { index } of queue) if (results[index].error === 'invalidTarget') results[index] = fail('browserUnavailable')
+  } finally { if (browser) await browser.close().catch(() => {}) }
+  return results
+}

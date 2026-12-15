@@ -1,0 +1,91 @@
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {compareLines} from './quality.mjs'
+
+export const providers=JSON.parse(readFileSync(new URL('./providers.json',import.meta.url)))
+export const charts=['movie','tv','fresh','showing','top250']
+const sourceHosts={
+  8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com'],
+  13:['play.ly166.com:65'],15:['vod1.maowushi.com','vod2.maowushi.com','vod.guoluche.com','vod.360zyx.vip'],
+  10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
+}
+export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['kkzycdn.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
+export const digest=s=>createHash('sha256').update(s).digest('hex')
+export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
+export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
+export const mediaOK=(s,p)=>{
+ try{
+  const u=new URL(s)
+  return s.length<800&&s===u.href&&u.protocol==='https:'&&sourceHosts[p]?.includes(u.host)&&!u.username&&!u.password&&!/[?#@\\]/.test(s)&&/^\/[a-zA-Z0-9._/-]+\.m3u8$/i.test(u.pathname)
+ }catch{return false}
+}
+export const poster=s=>/^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i.test(s||'')?s:''
+const exclude=/预告|解说|花絮|片段|精华版|抢先|枪版|尝鲜|偷拍|试看|影评|插曲|泄露|伴奏|成人片|无码|情色|伦理|写真集|短剧|漫剧|色情|AV女优|演唱会|高清版TC|(?:^|[\s【[(（-])(?:TC|TS|CAM|HDCAM|HDTC)(?:版|中字|\W|$)|https?:|www\.|微信|加群|下注|赌博|博彩|棋牌|娱乐城|vx[:：]/i
+export function acceptable(row,num){
+ if(!row||!['电影','动漫','剧集','综艺','纪录片'].includes(row.kind)||!row.title||row.title.length>90||!norm(row.title)||!/^((19|20)\d{2})$/.test(row.year))return false
+ if(exclude.test([row.title,row.genres,row.alias].join(' '))||!row.episodes?.length||row.episodes.length>400)return false
+ if(row.kind==='电影'&&row.episodes.length!==1)return false
+ return row.episodes.every(e=>e.key&&e.key.length<=60&&!exclude.test(e.title)&&mediaOK(e.url,num))
+}
+export function fits(row,target,tv){
+ if(!target.year||row.year!==target.year||row.subjectId&&target.id&&row.subjectId!==target.id)return false
+ const t=norm(row.title),u=norm(target.title)
+ if(!u||t!==u&&t!==u+target.year)return false
+ if(tv)return row.kind!=='电影'&&(row.episodes.length>1||row.kind==='剧集'||row.kind==='综艺')
+ return ['电影','动漫','纪录片'].includes(row.kind)&&row.episodes.length===1
+}
+export function checkPlayback(r,kind,prior=0){
+ if(!r?.ok||![r.width,r.height,r.ms,r.duration,r.adSignals].every(Number.isFinite))return false
+ if(r.width<320||r.height<180||r.width>8192||r.height>8192||r.adSignals<0||r.adSignals>99||r.ms<0)return false
+ if(r.duration<(kind==='电影'?3600:420)||r.duration>8*3600)return false
+ return !prior||r.duration>=prior*.88&&r.duration<=prior*1.17
+}
+export function toLine(row,ep,num,r,at){
+ return {url:ep.url,provider:String(num),label:providers.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}
+}
+export function orderLines(lines){
+ const sorted=[...lines].sort(compareLines), seen=new Set()
+ return sorted.filter(l=>{
+  if(seen.has(l.url))return false
+  seen.add(l.url);return true
+ })
+}
+export function summarize(f,episodes){
+ const lines=episodes.flatMap(e=>e.lines),pass=lines.filter(l=>l.state==='ok')
+ f.verified=new Set(pass.map(l=>l.provider)).size
+ f.failed=lines.every(l=>l.state==='bad')
+ f.height=Math.max(0,...pass.map(l=>l.height||0))
+ f.sourceCount=new Set(lines.map(l=>l.provider)).size
+ f.episodeCount=episodes.length
+}
+export function makeFilm(row,x,at){
+ const year=x.year,title=safeLabel(x.title),kind=row.kind
+ const id=digest(norm(title)+'|'+year).slice(0,20)
+ return {id,title,year,kind,subjectId:x.id,doubanId:x.id,rating:x.rate||'',alias:'',area:safeLabel(row.area,40),
+  actors:safeLabel(row.actors,120),director:safeLabel(row.director,80),genres:safeLabel(row.genres,60),
+  description:'',poster:poster(row.poster)||poster(x.cover),backdrop:'',credit:'',views:0,updated:at,sourceCount:0,episodeCount:0,verified:0,failed:false,height:0}
+}
+export function attach(catalog){
+ const byId=new Map(), byFilm=new Map()
+ for(const f of catalog.films){
+  byFilm.set(f.id,f)
+  if(!f.doubanId)continue
+  if(!byId.has(f.doubanId)||byId.get(f.doubanId).verified<f.verified)byId.set(f.doubanId,f)
+ }
+ for(const name of ['top250','showing','fresh','movie','tv']){
+  for(const x of catalog.board[name]){
+   const old=byFilm.get(x.film?.id)
+   const f=old?.doubanId===x.id?old:byId.get(x.id)
+   if(!f||x.year&&f.year!==x.year){delete x.film;continue}
+   x.film={id:f.id};if(!x.year)x.year=f.year
+   if(Number(x.rate)>0&&Number(x.rate)<=10)f.rating=Number(x.rate).toFixed(1)
+   if(f.poster&&!x.posters?.length)x.posters=[f.poster]
+  }
+ }
+}
+export function plan(mode,now=Date.now()){
+ const day=new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Paris',weekday:'short'}).format(now)
+ if(!['check','discover','charts','daily','publish','bootstrap'].includes(mode))throw Error('unknown mode')
+ return {discover:true,charts:mode!=='discover',daily:['daily','bootstrap'].includes(mode),
+  weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap'].includes(mode),dry:mode==='check'}
+}
