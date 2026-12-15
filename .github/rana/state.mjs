@@ -129,10 +129,14 @@ export function persist(root,cache,base,state,publish){
      ep.lines=orderLines(ep.lines)
     }
    }
-   const line=firstPlayable(f,eps)?.lines[0]
-   if(sampled(line))screened.add(f.id)
+   const opening=firstPlayable(f,eps)
+   const measured=l=>l.state==='ok'&&l.width>=3840&&l.height>=1500&&!flagged(f,l)
+   const line=opening?.lines.find(measured)
+   if(sampled(opening?.lines[0]))screened.add(f.id)
    if(line?.state==='ok'&&line.width>=3840&&line.height>=1500){
-    uhd[f.id]={width:line.width,height:line.height,adSignals:line.adSignals,overlay:flagged(f,line),sampled:sampled(line)}
+    uhd[f.id]={width:line.width,height:line.height,adSignals:line.adSignals,overlay:flagged(f,line),sampled:sampled(line),
+     ...(line!==opening.lines[0]?{optional:true}:{}),
+     ...(eps.length>1?{episodes:eps.filter(e=>e.lines.some(measured)).length}:{})}
    }
   }
   state.catalog.uhd=uhd

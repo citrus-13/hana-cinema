@@ -2,7 +2,7 @@ import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {reviewedFile,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
@@ -18,9 +18,19 @@ function locations(state){
  return {byId,byFilm}
 }
 export function regular(state,job,now){
- const primary=[],extras=[],retries=[],untested=[]
+ const primary=[],extras=[],retries=[],untested=[],priority=[]
  for(const film of state.catalog.films){
-  if(film.credit)continue
+  // Only pinned URLs may bypass the ordinary feature-length requirement.
+  // Revisit both the primary and the standby even after a previous failure.
+  if(film.credit){
+   for(const ep of state.items[film.id])for(const l of ep.lines){
+    const pin=reviewedFile(l.url)
+    if(pin?.id!==film.id||pin.provider!==l.provider||!pin.seconds||!episodeEligible(film,ep))continue
+    const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
+    if(job.dry||age>=12*3600000)priority.push({film,ep,l,age})
+   }
+   continue
+  }
   let first=true
   let fallback,alternative
   const opening=firstPlayable(film,state.items[film.id])
@@ -30,6 +40,10 @@ export function regular(state,job,now){
    for(const l of ep.lines){
     if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
     const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
+    if(l.width>=3840&&l.height>=1500){
+     if(job.dry||age>=12*3600000)priority.push({film,ep,l,age})
+     continue
+    }
     if(l.state==='ok'){
      const list=first?primary:extras
      first=false
@@ -53,12 +67,12 @@ export function regular(state,job,now){
   for(const p of trustedProviders){
    for(const c of [...primary,...extras].filter(x=>x.l.provider===p).slice(0,2))sample.push(c)
   }
-  return sample
+  return [...priority,...sample]
  }
  // Budget enough per slot for a daily round of active titles. Rotate alternates separately.
  untested.sort((a,b)=>b.score-a.score||b.age-a.age||a.film.id.localeCompare(b.film.id))
  const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
- return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
+ return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
@@ -66,16 +80,23 @@ export function resultExisting(state,tests,metrics,now){
  const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
  for(const {film,ep,l,r} of tests){
   const k=digest(l.url)
+  const pin=reviewedFile(l.url)
+  const fixed=pin?.id===film.id&&pin.provider===l.provider?pin.seconds:0
   const knownShort=film.doubanId==='39016966'&&film.year==='2026'?1762:
     film.id==='6e96483022d9ddc10dc6'&&film.year==='2025'?1260:0
   const shortSeries=episodic(film)&&l.state==='ok'&&(
     state.timings[k]>0&&state.timings[k]<420||
     state.items[film.id].some(item=>item.key!==ep.key&&item.lines.some(alt=>alt.provider===l.provider&&alt.state==='ok')))
   if(!episodeEligible(film,ep))continue
-  if(!checkPlayback(r,knownShort?'短片':shortSeries?'短集':film.kind,state.timings[k]||knownShort)){
+  const accepted=fixed
+   ?checkPlayback(r,'短集',fixed)&&Math.abs(r.duration-fixed)<=3
+   :checkPlayback(r,knownShort?'短片':shortSeries?'短集':film.kind,state.timings[k]||knownShort)
+  if(!accepted){
    // Move past a broken draft line even when an entire provider is down.
    if(l.state!=='ok')l.checkedAt=now
-   if(!quorum||!successes.has(l.provider))continue
+   const standby=fixed&&tests.some(t=>t.ep===ep&&t.l!==l&&
+    checkPlayback(t.r,'短集',fixed)&&Math.abs(t.r.duration-fixed)<=3)
+   if(!quorum||!(standby||successes.has(l.provider)))continue
    const prior=state.misses[k]
    if(prior&&now-prior.stamp<16*3600000)continue
    state.misses[k]={stamp:now,count:(prior?.count||0)+1}
@@ -85,7 +106,7 @@ export function resultExisting(state,tests,metrics,now){
   }
   delete state.misses[k]
   state.timings[k]=r.duration
-  Object.assign(l,{state:'ok',ms:Math.round(r.ms),height:r.height,width:r.width,checkedAt:now,bitrate:Math.round(r.bitrate||0),adSignals:r.adSignals})
+  Object.assign(l,{state:'ok',ms:Math.round(r.ms),height:r.height,width:r.width,checkedAt:now,bitrate:Math.round(l.sizeBytes?8*l.sizeBytes/r.duration:r.bitrate||0),adSignals:r.adSignals})
   affected.add(film);metrics.confirmed++
  }
  for(const film of affected){

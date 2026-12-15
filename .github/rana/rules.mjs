@@ -11,7 +11,7 @@ const sourceHosts={
   25:['play.modujx10.com','play.modujx11.com','play.modujx13.com','play.modujx15.com','play.modujx14.com','play.modujx16.com','play.modujx17.com'],
   10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
 }
-export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
+export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
@@ -26,7 +26,7 @@ export const openFilms=new Map([
 // A public release can pin individual encodes from the original publisher.
 const publicEditions=JSON.parse(readFileSync(new URL('./public-versions.json',import.meta.url)))
 const reviewedMedia=new Map(Object.entries(publicEditions).flatMap(([id,edition])=>
- edition.media.map(([provider,hash])=>[hash,{id,provider}])))
+ edition.media.map(([provider,hash])=>[hash,{id,provider,seconds:edition.seconds}])))
 export const reviewedFile=url=>typeof url==='string'&&reviewedMedia.get(digest(url))
 export function reviewedFilm(f,eps){
  const pin=publicEditions[f.id]

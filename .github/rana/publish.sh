@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Push only the validated JSON from the current revision. Never rebase over a newer site.
+# Push only the validated JSON and embedded lightweight catalog from the current revision. Never rebase over a newer site.
 set -euo pipefail
 test "$GITHUB_REPOSITORY" = citrus-13/hana-cinema
 test "$GITHUB_REF" = refs/heads/main
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-git add -- catalog.json items/[0-9a-f].json
+node .github/rana/lite.mjs
+git add -- lite.html catalog.json items/[0-9a-f].json
 if git diff --cached --quiet; then exit 0; fi
-if git diff --cached --name-only | grep -qvE '^(catalog\.json|items/[a-f0-9]\.json)$';then
+if git diff --cached --name-only | grep -qvE '^(lite\.html|catalog\.json|items/[a-f0-9]\.json)$';then
   echo 'Unexpected staged file. Skipping publication.' >&2
   exit 1
 fi
