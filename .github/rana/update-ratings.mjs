@@ -1,4 +1,4 @@
-import {norm} from './rules.mjs'
+import {norm,premiereDate} from './rules.mjs'
 import {readFileSync} from 'node:fs'
 // Metadata hints from credited catalog matches. Only save confirmed ratings.
 const candidates=JSON.parse(readFileSync(new URL('./rating-candidates.json',import.meta.url)))
@@ -16,8 +16,15 @@ export async function refreshRatings(state,now,lookup,wait){
    const target=f.doubanId||candidates[f.id]
    if(!f.doubanId&&state.catalog.films.some(other=>other.doubanId===target))continue
    const r=await lookup({...f,subjectId:target,episodes:f.episodeCount>1?[{},{}]:[{}]})
-   if(r&&String(r.id)===target&&r.year===f.year&&norm(r.title)===norm(f.title)&&Number(r.rate)>0&&Number(r.rate)<=10&&f.rating!==r.rate){
-    f.doubanId=target;f.rating=r.rate;changed++
+   if(r&&String(r.id)===target&&r.year===f.year&&norm(r.title)===norm(f.title)){
+    const score=Number(r.rate)>0&&Number(r.rate)<=10&&f.rating!==r.rate
+    const dated=f.kind==='剧集'&&premiereDate(r.premiere)&&f.premiere!==r.premiere
+    if(score||dated){
+     f.doubanId=target
+     if(score)f.rating=r.rate
+     if(dated)f.premiere=r.premiere
+     changed++
+    }
    }
   }catch{return {changed,attempted,paused:true}}
   await wait(1200)

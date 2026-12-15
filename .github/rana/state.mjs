@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {openFilms,mediaOK,charts,digest,poster} from './rules.mjs'
+import {openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -12,7 +12,7 @@ export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Obje
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
 const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'||k==='quietWide'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
-const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId'.split(' '))
+const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
@@ -48,6 +48,7 @@ export function validate(state,base){
  assert(catalog.board.top250.filter(x=>current.get(x.film?.id)?.verified).length>=240,'sudden Top 250 regression')
  for(const [key,f] of current){
   validateKeys(f,allowedFilm)
+  if('premiere' in f)assert(f.kind==='剧集'&&premiereDate(f.premiere),'invalid premiere')
   assert(id.test(key)&&f.title&&!f.views,'unpublishable film')
   if(!prev.has(key))assert(f.doubanId&&f.verified>0&&(!f.poster||poster(f.poster)),'new film not validated')
   const es=items[key]

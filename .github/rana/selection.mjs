@@ -3,7 +3,8 @@ export const minimumScore=5
 const junkTitle=/(抢先版|抢先看|枪版|尝鲜版|蓝光真高清|成人版|影视解说|电影解说|短剧版|电影速看|独家特辑|预告片|幕后花絮|(?:^|[\s【[(（-])(?:TC|HDCAM|CAM|HDTC)(?:版|中字|\W|$))/i
 const junkCategory=/(短剧|爽文短|竖屏剧|竖屏短|微剧|漫剧|里番|微短剧|广告片|解说剪辑|成人版)/
 // Editions checked across multiple sources; do not infer format from a short trailer or a title alone.
-const miniSeries=new Set(['天命在我手|2026','北派笔记第二季|2026','风景这边独好|2026','我的大小姐|2026','夜班后突如其来的吻|2026','卿本佳人|2024'])
+const miniSeries=new Set(['天命在我手|2026','北派笔记第二季|2026','风景这边独好|2026','我的大小姐|2026','夜班后突如其来的吻|2026','卿本佳人|2024',
+ '卿本红尘却相宜|2026','一昭成名|2026','nova：新星|2026','胜意昭华|2026','反诈对决|2026','夜玲珑|2026','夜玲珑|2027','何生菩提·半世萤梦|2026','大事件|2026','大事件2026|2026'])
 const sameTitle=f=>String(f.title||'').normalize('NFKC').toLowerCase().replace(/\s+/gu,'')+'|'+f.year+'|'+f.kind
 export function excluded(f){
  if(!f)return ''

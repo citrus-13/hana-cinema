@@ -227,3 +227,40 @@ test('Short serials are distinguished from the same name in another year and fro
  assert(excluded({title:'测试·动态漫画',kind:'动漫'}))
  assert(!excluded({title:'长篇动画电影',kind:'动漫'}))
 })
+import {premiereDate} from './rules.mjs'
+test('Series premiere dates must be valid calendar dates. Updates are not premieres.',()=>{
+ assert.equal(premiereDate('2024-02-29'),'2024-02-29')
+ for(const v of ['2026-02-29','2026-13-01','2026-12-01T22:00','2026-9-3','',null,234])assert.equal(premiereDate(v),'')
+ const s=initial()
+ resultNew(s,[{q:{...q,x:{...x,premiere:'2026-01-03'}},r:ok}],metrics(),when)
+ assert.equal(s.catalog.films[0].premiere,undefined)
+})
+test('Update a verified series even when it left the chart, filling the earliest gap first',async()=>{
+ const s=initial(),m=metrics(),series={...x,id:'7272727',title:'追剧测试',tv:true,premiere:'2026-12-02'}
+ const episode=n=>({key:String(n),title:'第'+n+'集',url:url.replace('feature','episode'+n)})
+ const source={...row,title:series.title,kind:'剧集',subjectId:series.id,episodes:[1,3,4,5,6,7,8,9,10,11,12].map(episode)}
+ resultNew(s,[{q:{x:series,row:source,ep:episode(1),num:8},r:ok}],m,when)
+ const film=s.catalog.films[0]
+ assert.equal(film.premiere,series.premiere)
+ await discover(s,plan('discover'),m,when,{fetcher:async(p,o)=>p.line===8&&o.mode==='search'&&o.query===series.title?[source]:[],lookupSubject:async()=>null,wait:async()=>{}})
+ assert.deepEqual(s.queue.map(q=>q.ep.key),['3','4','5','6'])
+ assert.equal(s.items[film.id].length,1)
+ resultNew(s,[{q:s.queue[0],r:{...ok,ok:false}}],m,when)
+ assert.equal(s.items[film.id].length,1)
+ resultNew(s,[{q:s.queue[0],r:ok}],m,when)
+ assert.equal(s.items[film.id].length,2)
+})
+test('New dramas carry confirmed premiere dates through discovery and block mini series',async()=>{
+ const s=initial(),m=metrics(),x2={...x,id:'7171717',title:'追剧测试',tv:true,rate:'',premiere:'2026-12-11'}
+ const source={...row,title:x2.title,kind:'剧集',subjectId:x2.id,episodes:[{...ep,title:'第1集'}]}
+ await discover(s,plan('discover'),m,when,{fetcher:async(p,o)=>p.line===8&&o.mode==='latest'?[source]:[],lookupSubject:async()=>x2,wait:async()=>{}})
+ assert.equal(s.queue.length,1)
+ resultNew(s,[{q:s.queue[0],r:ok}],m,when)
+ const f=s.catalog.films[0]
+ assert.equal(f.premiere,x2.premiere)
+ await refreshRatings(s,when,async()=>({...x2,premiere:'2026-12-32',rate:'8.6'}),async()=>{})
+ assert.equal(f.premiere,x2.premiere)
+ assert.equal(f.rating,'8.6')
+ for(const title of ['卿本红尘却相宜','胜意昭华','夜玲珑','大事件2026'])assert(excluded({title,kind:'剧集',year:'2026',rate:'9.0'}))
+ assert(!excluded({title:'大事件',kind:'电影',year:'2026'}))
+})

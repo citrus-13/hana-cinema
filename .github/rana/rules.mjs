@@ -80,10 +80,15 @@ export function summarize(f,episodes){
  f.sourceCount=new Set(lines.map(l=>l.provider)).size
  f.episodeCount=episodes.length
 }
+export function premiereDate(value){
+ if(typeof value!=='string'||!/^(?:19|20)\d{2}-\d{2}-\d{2}$/.test(value))return ''
+ const d=new Date(value+'T00:00:00Z')
+ return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value?value:''
+}
 export function makeFilm(row,x,at){
  const year=x.year,title=safeLabel(x.title),kind=row.kind
  const id=digest(norm(title)+'|'+year).slice(0,20)
- return {id,title,year,kind,subjectId:x.id,doubanId:x.id,rating:x.rate||'',alias:'',area:safeLabel(row.area,40),
+ return {id,title,year,kind,...(kind==='剧集'&&premiereDate(x.premiere)?{premiere:x.premiere}:{}),subjectId:x.id,doubanId:x.id,rating:x.rate||'',alias:'',area:safeLabel(row.area,40),
   actors:safeLabel(row.actors,120),director:safeLabel(row.director,80),genres:safeLabel(row.genres,60),
   description:'',poster:poster(row.poster)||poster(x.cover),backdrop:'',credit:'',views:0,updated:at,sourceCount:0,episodeCount:0,verified:0,failed:false,height:0}
 }
