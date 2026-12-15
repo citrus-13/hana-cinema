@@ -35,11 +35,14 @@ export function compareLines(a,b){
  const resolution=x=>(x.height||0)*(x.width||0)
  const grade=x=>{
   const long=Math.max(x.width||0,x.height||0),short=Math.min(x.width||0,x.height||0)
+  if(x.width>=3840&&x.height>=2160&&x.adSignals===0)return 8
+  if(x.width>=3840&&x.height>=1500&&x.adSignals===0)return 7
+  if(x.width>=1920&&x.height>=1080&&x.adSignals===0)return 6
   return long>=3800&&short>=1500?5:long>=2500&&short>=1050?4:short>=1000||long>=1900&&short>=700?3:short>=700||long>=1260&&short>=500?2:short?1:0
  }
  const order=x=>({0:0,13:1,15:2,8:3,19:4,10:6}[x.provider]??5)
  return state[a.state]-state[b.state] || grade(b)-grade(a) ||
-  (a.adSignals??0)-(b.adSignals??0)||resolution(b)-resolution(a)||
+  (a.adSignals??100)-(b.adSignals??100)||resolution(b)-resolution(a)||
   (b.bitrate||0)-(a.bitrate||0)|| (a.ms||999999)-(b.ms||999999) || order(a)-order(b)
 }
 

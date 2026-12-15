@@ -82,8 +82,11 @@ import {regular} from './run.mjs'
 import {createRequestPolicy} from './browser.mjs'
 import {identifyBreaks} from './quality.mjs'
 import {episodeEligible,providers} from './rules.mjs'
-test('All eight catalog sources have explicit host and port boundaries',()=>{
- assert.equal(providers.length,8)
+test('All nine catalog sources have explicit host and port boundaries',()=>{
+ assert.equal(providers.length,9)
+ assert(mediaOK('https://b2.bdzybf22.com/videos/test/index.m3u8',41))
+ assert(!mediaOK('https://b2.bdzybf22.com/videos/test/index.m3u8',23))
+ assert(!mediaOK('https://b2.bdzybf22.com:8888/videos/test/index.m3u8',41))
  const pol=createRequestPolicy(['hnts.ymuuy.com','c.baisiweiting.com','hn.bfvvs.com'])
  assert(pol.allows('https://hnts.ymuuy.com:65/a.ts'))
  assert(pol.allows('https://c.baisiweiting.com:18443/a.ts'))
@@ -144,4 +147,15 @@ test('A normalized title already present without a subject is not added as a dup
  resultNew(state,[{q,r:ok}],m,when)
  assert.equal(state.catalog.films.length,1)
  assert.equal(state.catalog.films[0].doubanId,undefined)
+})
+test('Prefer measured clean UHD and FHD. Keep 1920-wide scope cuts separate from strict FHD',()=>{
+ const hd={...ok,state:'ok',provider:'22',adSignals:0,url}
+ const uhd={...hd,url:url+'4k',width:3840,height:2160}
+ const scope={...hd,url:url+'scope',height:804}
+ const unknown={...hd,url:url+'unknown',adSignals:undefined}
+ const insert={...uhd,url:url+'insert',adSignals:1}
+ assert.deepEqual(orderLines([insert,scope,unknown,hd,uhd]).slice(0,2),[uhd,hd])
+ const s={catalog:{films:[{id:'a',verified:1}]},items:{a:[{lines:[scope]}]}}
+ assert.deepEqual(quietSelection(s),[])
+ assert.deepEqual(quietSelection(s,true),['a'])
 })

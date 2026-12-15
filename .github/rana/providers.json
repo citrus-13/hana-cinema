@@ -56,5 +56,13 @@
     "provider": "猫眼资源（站名）",
     "endpoint": "https://api.maoyanapi.top/api.php/provide/vod",
     "format": "JSON"
+  },
+  {
+    "line": 41,
+    "provider": "百度资源（站名）",
+    "endpoint": "https://api.apibdzy.com/api.php/provide/vod/",
+    "format": "JSON",
+    "flag": "dbm3u8",
+    "upstreamFlag": "dbm3u8"
   }
 ]

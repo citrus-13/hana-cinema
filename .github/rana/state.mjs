@@ -10,7 +10,7 @@ const write=(p,v)=>{writeFileSync(p+'.partial',JSON.stringify(v));renameSync(p+'
 export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Object.assign({},...buckets.map(k=>read(join(root,'items',k+'.json'))))})
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
-const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
+const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'||k==='quietWide'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
 const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
@@ -78,7 +78,7 @@ export function restore(root,cache){
  }
  return {base,state:{...structuredClone(base),misses:{},timings:{},queue:[],retry:{}},warm:false}
 }
-export function quietSelection({catalog,items}){
+export function quietSelection({catalog,items},wide=false){
  const passed=e=>e?.lines.some(l=>l.state==='ok')
  return catalog.films.filter(f=>{
   const es=items[f.id]
@@ -86,7 +86,7 @@ export function quietSelection({catalog,items}){
   const ep=f.kind==='综艺'?es.findLast(passed):passed(es[0])?es[0]:
     es.find(e=>passed(e)&&/^(?:第0?1(?:[集(话]|-)|正片)/.test(e.title))??es[0]
   const line=ep?.lines[0]
-  return line?.state==='ok'&&line.width>=1920&&line.height>=1080&&line.adSignals===0
+  return line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
  }).map(f=>f.id)
 }
 export function persist(root,cache,base,state,publish){
@@ -94,6 +94,7 @@ export function persist(root,cache,base,state,publish){
  mkdirSync(cache,{recursive:true})
  if(publish){
   state.catalog.quiet1080=quietSelection(state)
+  state.catalog.quietWide=quietSelection(state,true)
   const parts=Object.fromEntries(buckets.map(k=>[k,{}]))
   for(const [k,v] of Object.entries(state.items))parts[k[0]][k]=v
   for(const k of buckets)write(join(root,'items',k+'.json'),parts[k])
