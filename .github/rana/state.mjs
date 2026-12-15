@@ -12,7 +12,7 @@ export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Obje
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
 const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'||k==='quietWide'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
-const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank'.split(' '))
+const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
@@ -23,6 +23,13 @@ function guardUrl(url,key,provider){
  }
  const u=new URL(url)
  assert(u.protocol==='https:'&&!u.search&&!u.hash&&!u.username&&!u.password&&/\.(?:m3u8|mp4)$/i.test(u.pathname),'bad media URL')
+}
+export function validateDocumentary(f){
+  if('docRank' in f){
+   // The category chart can have ties. A documentary series is listed separately.
+   assert(f.kind==='纪录片'&&!f.docSeries&&Number.isInteger(f.docRank)&&f.docRank>=1&&f.docRank<=250&&/^\d{5,10}$/.test(f.doubanId),'invalid documentary rank')
+  }
+  if('docSeries' in f)assert(f.kind==='纪录片'&&f.docSeries===true&&f.episodeCount>1,'invalid documentary series')
 }
 export function validate(state,base){
  const {catalog,items}=state
@@ -54,6 +61,7 @@ export function validate(state,base){
    assert(f.kind==='剧集'&&Number.isInteger(rank)&&rank>=1&&rank<=250&&/^\d{5,10}$/.test(f.doubanId)&&!ranked.has(rank),'invalid TV list entry')
    ranked.add(rank)
   }
+  validateDocumentary(f)
   if('premiere' in f)assert(f.kind==='剧集'&&premiereDate(f.premiere),'invalid premiere')
   assert(id.test(key)&&f.title&&!f.views,'unpublishable film')
   if(!prev.has(key))assert(f.doubanId&&f.verified>0&&(!f.poster||poster(f.poster)),'new film not validated')

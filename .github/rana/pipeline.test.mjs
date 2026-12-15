@@ -277,3 +277,20 @@ test('accept a fixed dated JPEG cover path only',()=>{
  assert.equal(poster(valid.replace('img.bdzyimg1','www.mdzypic')),valid.replace('img.bdzyimg1','www.mdzypic'))
  for(const url of [valid+'?v=1',valid.replace('https','http'),valid.replace('.com/','.com.invalid/'),valid.replace('/vod/','/proxy/'),valid.replace('.jpg','.svg')])assert.equal(poster(url),'')
 })
+import {validateDocumentary} from './state.mjs'
+test('documentary ranks are limited to the Douban category and allow ties',()=>{
+ const film={kind:'纪录片',episodeCount:1,doubanId:'3765826',docRank:1}
+ validateDocumentary(film)
+ validateDocumentary({...film,doubanId:'1234567'})
+ validateDocumentary({...film,docRank:250})
+ for(const patch of [{docRank:0},{docRank:251},{docRank:1.5},{docRank:'1'},{kind:'剧集'},{docSeries:true},{doubanId:''}]){
+  assert.throws(()=>validateDocumentary({...film,...patch}),/invalid documentary/)
+ }
+})
+test('documentary series require a multi-episode documentary',()=>{
+ const series={kind:'纪录片',episodeCount:2,docSeries:true}
+ validateDocumentary(series)
+ for(const patch of [{docSeries:'true'},{kind:'电影'},{episodeCount:1}]){
+  assert.throws(()=>validateDocumentary({...series,...patch}),/invalid documentary series/)
+ }
+})
