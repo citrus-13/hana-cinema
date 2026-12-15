@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {firstPlayable,flagged,sampled,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -11,7 +11,7 @@ const write=(p,v)=>{writeFileSync(p+'.partial',JSON.stringify(v));renameSync(p+'
 export const readBase=root=>({catalog:read(join(root,'catalog.json')),items:Object.assign({},...buckets.map(k=>read(join(root,'items',k+'.json'))))})
 // A derived list of public IDs is excluded from draft identity. Every
 // release recalculates it from measured lines, so old drafts remain usable.
-const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>k==='quiet1080'||k==='quietWide'?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
+const fingerprint=state=>digest(JSON.stringify(state.catalog,(k,v)=>['quiet1080','quietWide','screened1080','banners'].includes(k)?undefined:v)+JSON.stringify(Object.keys(state.items).sort().map(k=>[k,state.items[k]])))
 const allowedFilm=new Set('id title kind year alias area actors director description poster backdrop credit genres updated views sourceCount episodeCount verified failed height doubanId rating subjectId premiere tvTopRank docRank docSeries'.split(' '))
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals'.split(' '))
 const id=/^[a-f0-9]{20}$/
@@ -39,7 +39,7 @@ export function validate(state,base){
  assert.equal(current.size,Object.keys(items).length)
  assert(current.size>=prev.size&&current.size<=prev.size+180,'implausible catalog size')
  for(const [key,f] of prev)assert(current.get(key)?.title===f.title&&current.get(key).year===f.year,'existing title missing or changed edition')
- const counts={movie:50,tv:20,top250:250,fresh:50}
+ const counts={movie:50,tv:50,top250:250,fresh:50}
  for(const t of charts){
   const rows=catalog.board[t]
   if(t==='showing')assert(rows.length>0&&rows.length<=250)
@@ -99,14 +99,9 @@ export function restore(root,cache){
  return {base,state:{...structuredClone(base),misses:{},timings:{},queue:[],retry:{}},warm:false}
 }
 export function quietSelection({catalog,items},wide=false){
- const passed=e=>e?.lines.some(l=>l.state==='ok')
  return catalog.films.filter(f=>{
-  const es=items[f.id]
-  if(!f.verified||!es?.length)return false
-  const ep=f.kind==='综艺'?es.findLast(passed):passed(es[0])?es[0]:
-    es.find(e=>passed(e)&&/^(?:第0?1(?:[集(话]|-)|正片)/.test(e.title))??es[0]
-  const line=ep?.lines[0]
-  return line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
+  const line=firstPlayable(f,items[f.id])?.lines[0]
+  return f.verified&&!flagged(f,line)&&line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
  }).map(f=>f.id)
 }
 export function persist(root,cache,base,state,publish){
@@ -116,7 +111,22 @@ export function persist(root,cache,base,state,publish){
   // Check the full candidate against its predecessor before filtering the release.
   applySelection(state)
   validate(state,state)
+  const banners={},screened=new Set()
+  for(const f of state.catalog.films){
+   const eps=state.items[f.id]
+   for(const ep of eps){
+    const hits=ep.lines.filter(line=>flagged(f,line))
+    if(hits.length){
+     const urls=banners[f.id]??=[]
+     urls.push(...hits.map(l=>l.url))
+     ep.lines=orderLines(ep.lines)
+    }
+   }
+   if(sampled(firstPlayable(f,eps)?.lines[0]))screened.add(f.id)
+  }
+  state.catalog.banners=banners
   state.catalog.quiet1080=quietSelection(state)
+  state.catalog.screened1080=state.catalog.quiet1080.filter(id=>screened.has(id))
   state.catalog.quietWide=quietSelection(state,true)
   const parts=Object.fromEntries(buckets.map(k=>[k,{}]))
   for(const [k,v] of Object.entries(state.items))parts[k[0]][k]=v

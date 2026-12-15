@@ -1,6 +1,6 @@
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
-import {providers,charts,acceptable,poster,fits,norm,digest,safeLabel,premiereDate} from './rules.mjs'
+import {onHold,firstPlayable,upgradeGoal,quietHD,providers,charts,acceptable,poster,fits,norm,digest,safeLabel,premiereDate} from './rules.mjs'
 import {fetchFeed} from './feeds.mjs'
 
 const delay=n=>new Promise(resolve=>setTimeout(resolve,n))
@@ -53,7 +53,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const active=idx.entries.filter(x=>!excluded(x)&&x.year&&(!x.film||!known.get(x.film.id)?.verified))
  // Search every unfilled chart slot daily. Smaller rotations supplement the six-hour charts.
  const rotate=(arr,n)=>arr.length?arr.slice(n%arr.length).concat(arr.slice(0,n%arr.length)):[]
- const lower=idx.entries.filter(x=>x.film&&known.get(x.film.id)?.verified&&known.get(x.film.id).height<1080)
+ const goal=x=>{
+  const f=known.get(x.film?.id)
+  return f?.verified&&!f.credit&&f.kind!=='体育'?upgradeGoal(f,state.items[f.id]):''
+ }
+ const lower=idx.entries.filter(x=>goal(x)==='primary')
  const repairs=Object.keys(state.retry||{}).map(id=>idx.byId.get(id)).filter(Boolean)
  const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
  const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
@@ -61,13 +65,12 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const library=plan.dry?[]:rotate(gaps,Math.floor(now/10800000)*7).slice(0,plan.daily?24:7)
  // Even after the first success, rotate through verified legacy titles for
  // higher resolution or versions without recognized insertions.
- const improve=plan.dry?[]:[...idx.byId.values()].filter(x=>{
-  const f=known.get(x.film?.id)
-  if(!f?.verified||f.credit||f.kind==='体育')return false
-  const lines=state.items[f.id]?.flatMap(e=>e.lines).filter(l=>l.state==='ok')||[]
-  return lines.length>0&&!lines.some(l=>l.width>=1920&&l.height>=1080&&l.adSignals===0)
+ const goals=plan.dry?{}:Object.groupBy([...idx.byId.values()],goal)
+ const cycle=Math.floor(now/10800000)
+ const better=['primary','episodes','uhd'].flatMap((key,i)=>{
+  const n=[7,2,1][i]
+  return rotate(goals[key]||[],cycle*n).slice(0,n)
  })
- const better=rotate(improve,Math.floor(now/10800000)*10).slice(0,10)
  // Rotate recent scripted series through the existing search budget, including
  // titles whose first episode already plays and which have fallen off the chart.
  const airing=[...idx.byId.values()].filter(x=>{
@@ -76,9 +79,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   return !x.localId&&f?.kind==='剧集'&&since>=0&&since<=90*86400000
  }).sort((a,b)=>a.id.localeCompare(b.id))
  const follow=rotate(airing,Math.floor(now/10800000)*5).slice(0,plan.daily?10:5)
- const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...library,...pending,...follow,...upgrades,...better]).slice(0,plan.daily?145:40)
+ const desired=plan.dry?[]:distinct([...repairs.slice(0,10),...library,...better,...pending,...follow,...upgrades]).slice(0,plan.daily?145:40)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
- const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
+ const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
  let collected=0
  function consider(row,p,x){
@@ -97,7 +100,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const existing=x.film&&state.items[x.film.id]
   const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
   // Only release episodes that actually passed a playback test.
-  const want=order.filter(ep=>!seen.has(ep.url)&&!queue.has(ep.url))
+  const want=order.filter(ep=>!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
     .filter(ep=>{
       const same=existing?.find(z=>z.key===ep.key)
       if(!same)return !x.localId
@@ -109,8 +112,18 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   // Fill missing episodes in sequence before looking for alternate lines.
   if(row.kind==='剧集')want.sort((a,b)=>Number(newPart(b))-Number(newPart(a))||a.key.localeCompare(b.key,'zh-Hans',{numeric:true}))
   else if(x.tv&&!existing&&want.length>1)want.unshift(want.pop())
+  const film=known.get(x.film?.id)
+  const first=film&&firstPlayable(film,existing)
+  const priority=e=>{
+    if(newPart(e))return 3
+    if(!film)return 0
+    const saved=existing.find(part=>part.key===e.key)
+    if(quietHD(film,saved?.lines[0]))return 0
+    return e.key===first?.key?2:1
+  }
+  if(film)want.sort((a,b)=>priority(b)-priority(a))
   for(const ep of want.slice(0,x.localId?1:x.tv?4:1)){
-   const score=(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===row.episodes[0]?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
+   const score=(priority(ep)===2?10:priority(ep)===1?4:0)+(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===row.episodes[0]?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
    queue.set(ep.url,{at:now,score,x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
      row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},

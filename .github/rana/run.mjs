@@ -2,7 +2,7 @@ import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
@@ -18,11 +18,12 @@ function locations(state){
  return {byId,byFilm}
 }
 export function regular(state,job,now){
- const primary=[],extras=[],retries=[]
+ const primary=[],extras=[],retries=[],untested=[]
  for(const film of state.catalog.films){
   if(film.credit)continue
   let first=true
-  let fallback
+  let fallback,alternative
+  const opening=firstPlayable(film,state.items[film.id])
   const chosen=film.kind==='综艺'?[...state.items[film.id]].reverse():state.items[film.id]
   for(const ep of chosen){
    if(!episodeEligible(film,ep))continue
@@ -33,6 +34,10 @@ export function regular(state,job,now){
      const list=first?primary:extras
      first=false
      list.push({film,ep,l,age})
+    }else if(film.verified&&l.state==='unknown'&&age>=day){
+     // Test at most one alternate per title. Prefer the actual start episode.
+     const score=(ep===opening?2:0)+(!quietHD(film,ep.lines[0])?4:0)+(['22','23','41'].includes(l.provider)?1:0)
+     if(!alternative||score>alternative.score||score===alternative.score&&age>alternative.age)alternative={film,ep,l,age,score}
     }else if(!film.verified&&age>=day&&(!fallback||age>fallback.age)){
      fallback={film,ep,l,age}
     }
@@ -40,6 +45,7 @@ export function regular(state,job,now){
    if(!film.verified&&fallback)break
   }
   if(fallback)retries.push(fallback)
+  if(alternative)untested.push(alternative)
  }
  for(const list of [primary,extras,retries])list.sort((a,b)=>b.age-a.age||a.film.id.localeCompare(b.film.id))
  if(job.dry||job.weekly&&job.publish){
@@ -50,8 +56,9 @@ export function regular(state,job,now){
   return sample
  }
  // Budget enough per slot for a daily round of active titles. Rotate alternates separately.
+ untested.sort((a,b)=>b.score-a.score||b.age-a.age||a.film.id.localeCompare(b.film.id))
  const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
- return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15)]
+ return [...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
@@ -92,7 +99,7 @@ export function resultNew(state,tests,metrics,now){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
-  if(excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url))continue
+  if(excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   let f=byId.get(x.id)
   if(x.localId){
    f=byFilm.get(x.localId)

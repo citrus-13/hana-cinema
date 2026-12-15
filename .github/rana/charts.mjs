@@ -157,6 +157,7 @@ function previousEntry(item, maxYear) {
 function previousBoard(input, maxYear) {
   const result = {}
   for (const key of ['at', 'topAt', 'freshAt', 'showingAt']) result[key] = Number.isSafeInteger(input[key]) && input[key] >= 0 ? input[key] : 0
+  for (const field of ['movieAt','tvAt']) result[field] = Number.isSafeInteger(input[field]) && input[field] > 0 ? input[field] : result.at
   for (const type of CHARTS) result[type] = Array.isArray(input[type]) ? input[type].map(item => previousEntry(item, maxYear)).filter(Boolean) : []
   return result
 }
@@ -209,7 +210,7 @@ function documentOK(doc) {
 }
 
 function searchURL(type) {
-  const params = new URLSearchParams({type:type === 'fresh' ? 'movie' : type, tag:type === 'fresh' ? '最新' : '热门', sort:'recommend', page_limit:String(type === 'tv' ? 20 : 50), page_start:'0'})
+  const params = new URLSearchParams({type:type === 'fresh' ? 'movie' : type, tag:type === 'fresh' ? '最新' : '热门', sort:'recommend', page_limit:String(PAGE_SIZE), page_start:'0'})
   return 'https://movie.douban.com/j/search_subjects?' + params
 }
 
@@ -227,7 +228,7 @@ async function fetchChart(type, get) {
   if (type !== 'top250' && type !== 'showing') {
     const doc = await get(searchURL(type), REF)
     documentOK(doc)
-    const count = type === 'tv' ? 20 : 50
+    const count = PAGE_SIZE
     if (!Array.isArray(doc.subjects) || doc.subjects.length !== count) fail()
     return doc.subjects
   }
@@ -298,6 +299,6 @@ export async function refreshCharts(board, {weekly = false, now = Date.now(), ge
   for (const [type, items] of drafts) result[type] = items
   // `at` is shared by movie and TV: don't claim a failed sibling was refreshed.
   if (drafts.has('movie') && drafts.has('tv')) result.at = now
-  for (const [type, field] of [['fresh', 'freshAt'], ['showing', 'showingAt'], ['top250', 'topAt']]) if (drafts.has(type)) result[field] = now
+  for (const [type, field] of [['movie','movieAt'], ['tv','tvAt'], ['fresh', 'freshAt'], ['showing', 'showingAt'], ['top250', 'topAt']]) if (drafts.has(type)) result[field] = now
   return {board:result, updated, failed}
 }

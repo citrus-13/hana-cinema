@@ -71,7 +71,9 @@ export function toLine(row,ep,num,r,at){
  return {url:ep.url,provider:String(num),label:providers.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}
 }
 export function orderLines(lines){
- const sorted=[...lines].sort(compareLines), seen=new Set()
+ const sorted=[...lines].sort((a,b)=>a.state===b.state
+  ? Number(overlay(a))-Number(overlay(b))||compareLines(a,b)
+  : compareLines(a,b)), seen=new Set()
  return sorted.filter(l=>{
   if(seen.has(l.url))return false
   seen.add(l.url);return true
@@ -120,4 +122,27 @@ export function plan(mode,now=Date.now()){
  if(!['check','discover','charts','daily','publish','bootstrap'].includes(mode))throw Error('unknown mode')
  return {discover:true,charts:mode!=='discover',daily:['daily','bootstrap'].includes(mode),
   weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap'].includes(mode),dry:mode==='check'}
+}
+
+// Use the same episode as the player on a first visit. Later episodes cannot
+// certify the default. Preserve chronology for series, and latest for shows.
+export function firstPlayable(f,eps=[]){
+ const passed=e=>e?.lines.some(l=>l.state==='ok')
+ return f.kind==='综艺'?eps.findLast(passed)??eps[0]:passed(eps[0])?eps[0]:
+  eps.find(e=>passed(e)&&/^(?:第0?1(?:[集(话]|-)|正片)/.test(e.title))??eps[0]
+}
+// Keep checks scoped to a single stream URL. A replacement has to be screened again.
+const review=JSON.parse(readFileSync(new URL('./reviews.json',import.meta.url)))
+const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)
+const holdHashes=new Set(review.hold)
+export const onHold=url=>holdHashes.has(digest(url))||blockedHashes.has(digest(url))
+const overlay=l=>Boolean(l?.url&&blockedHashes.has(digest(l.url)))
+export const sampled=l=>Boolean(l?.url&&sampledHashes.has(digest(l.url))&&!overlay(l))
+export const flagged=(f,l)=>overlay(l)||f.id==='0a2eee30df694b300515'&&['QbYXxpaz','5eVZW1eE','7d2e6e','srNUxfOA'].some(key=>l?.url?.includes('/'+key+'/index.m3u8'))
+export const quietHD=(f,l)=>l?.state==='ok'&&l.adSignals===0&&l.width>=1920&&l.height>=1080&&!flagged(f,l)
+export const upgradeGoal=(f,eps)=>{
+ const first=firstPlayable(f,eps)?.lines[0]
+ if(!quietHD(f,first))return 'primary'
+ if(eps.some(ep=>!quietHD(f,ep.lines[0])))return 'episodes'
+ return first.width>=3840&&first.height>=2160?'':'uhd'
 }

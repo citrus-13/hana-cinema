@@ -5,7 +5,7 @@ import {refreshCharts} from './charts.mjs'
 const NOW = Date.UTC(2026, 11, 16, 12)
 const OLD = NOW - 86_400_000
 const TYPES = ['movie', 'tv', 'top250', 'fresh', 'showing']
-const COUNTS = {movie:50, tv:20, top250:250, fresh:50, showing:17}
+const COUNTS = {movie:50, tv:50, top250:250, fresh:50, showing:17}
 const BASE = {movie:1_000_000, tv:2_000_000, top250:3_000_000, fresh:4_000_000, showing:5_000_000}
 const cover = id => 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p' + id + '.jpg'
 
@@ -82,14 +82,14 @@ test('daily charts preserve exact subject associations and output only static me
   const result = await refreshCharts(freeze(board), {now:NOW, get})
   assert.deepEqual(result.updated, ['movie', 'tv', 'fresh', 'showing'])
   assert.deepEqual(result.failed, [])
-  assert.deepEqual(Object.keys(result.board), ['at', 'topAt', 'freshAt', 'showingAt', ...TYPES])
+  assert.deepEqual(Object.keys(result.board), ['at', 'topAt', 'freshAt', 'showingAt', 'movieAt','tvAt', ...TYPES])
   assert.equal(result.board.at, NOW)
   assert.equal(result.board.freshAt, NOW)
   assert.equal(result.board.showingAt, NOW)
   assert.equal(result.board.topAt, original.topAt)
   assert.deepEqual(result.board.top250, original.top250)
   assert.equal(result.board.movie.length, 50)
-  assert.equal(result.board.tv.length, 20)
+  assert.equal(result.board.tv.length, 50)
   assert.equal(result.board.fresh.length, 50)
   assert.equal(result.board.showing.length, 17)
   const first = result.board.movie[0]
@@ -126,6 +126,8 @@ test('invalid daily charts fail independently and retain their previous data', a
     assert.deepEqual(result.board[type], original[type])
     assert.deepEqual(result.board.top250, original.top250)
     assert.equal(result.board.at, type === 'movie' || type === 'tv' ? OLD : NOW)
+    assert.equal(result.board.tvAt,type==='tv'?OLD:NOW)
+    assert.equal(result.board.movieAt,type==='movie'?OLD:NOW)
     if (type === 'fresh') assert.equal(result.board.freshAt, original.freshAt)
     if (type === 'showing') assert.equal(result.board.showingAt, original.showingAt)
   })
@@ -234,4 +236,21 @@ test('invalid configuration fails before any fetch', async () => {
   const get = async () => { calls++; throw new Error('unexpected') }
   for (const options of [{now:NaN}, {now:-1}, {weekly:'true'}, {get:null}]) await assert.rejects(refreshCharts(oldBoard(), {now:NOW, get, ...options}), TypeError)
   assert.equal(calls, 0)
+})
+
+
+test('TV migrates twenty slots to fifty and refuses later truncated responses', async () => {
+  const board = oldBoard()
+  board.tv = board.tv.slice(0, 20)
+  const get = fixtureGet()
+  const result = await refreshCharts(board, {now:NOW, get})
+  assert.equal(result.board.tv.length, 50)
+  assert.deepEqual(result.board.tv.map(x => x.rank), Array.from({length:50}, (_, i) => i + 1))
+  assert.deepEqual(result.board.tv[19].film, board.tv[19].film)
+  assert.equal(result.board.tv[20].film, undefined)
+  assert.equal(get.calls.find(x => x.url.searchParams.get('type') === 'tv').url.searchParams.get('page_limit'), '50')
+  const truncated = await refreshCharts(result.board, {now:NOW + 1, get:fixtureGet({tv:doc => ({subjects:doc.subjects.slice(0,20)})})})
+  assert.deepEqual(truncated.failed, ['tv'])
+  assert.deepEqual(truncated.board.tv, result.board.tv)
+  assert.equal(truncated.board.at, result.board.at)
 })
