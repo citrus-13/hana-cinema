@@ -23,8 +23,21 @@ export const openFilms=new Map([
   ['https://upload.wikimedia.org/wikipedia/commons/3/36/Cosmos_Laundromat_-_First_Cycle_-_Official_Blender_Foundation_release.webm','5b9ba72cf358710146a6'],
   ['https://upload.wikimedia.org/wikipedia/commons/0/02/Glass_Half_-_Blender_Open_Movie-full_movie.webm','d15dbb613bbf192a877b'],
 ])
+// A public release can pin individual encodes from the original publisher.
+const publicEditions=JSON.parse(readFileSync(new URL('./public-versions.json',import.meta.url)))
+const reviewedMedia=new Map(Object.entries(publicEditions).flatMap(([id,edition])=>
+ edition.media.map(([provider,hash])=>[hash,{id,provider}])))
+export const reviewedFile=url=>typeof url==='string'&&reviewedMedia.get(digest(url))
+export function reviewedFilm(f,eps){
+ const pin=publicEditions[f.id]
+ if(!pin||!f.credit||eps?.length!==1||eps[0].lines.length!==pin.media.length)return false
+ const identity=digest(JSON.stringify([f.title,f.year,f.kind,f.alias,f.poster,f.backdrop,f.credit,f.doubanId||'']))
+ return pin.identity===identity&&pin.media.every(([p,h])=>eps[0].lines.some(l=>l.provider===p&&digest(l.url)===h))
+}
 export const mediaOK=(s,p)=>{
  try{
+  const file=reviewedFile(s)
+  if(file)return file.provider===p
   if(p==='commons')return openFilms.has(s)
   if(String(p)==='0')return s===bunnyFallback||s==='https://video.blender.org/object-storage/web_videos/020223f7-9721-4288-afab-71594f8d2411-1608.mp4'
   const u=new URL(s)
