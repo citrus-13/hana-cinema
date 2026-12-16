@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readBase,inspectedFilms} from './state.mjs'
-import {inspected,flagged,sampled,mediaOK} from './rules.mjs'
+import {inspected,flagged,sampled,mediaOK,onHold} from './rules.mjs'
 import {compact} from './lite.mjs'
 import {existsSync} from 'node:fs'
 const root=existsSync('dist/catalog.json')?'dist':existsSync('catalog.json')?'.':new URL('../../',import.meta.url).pathname
@@ -34,7 +34,7 @@ test('Lite fallback retains the checked stream for each inspected feature',()=>{
  const data=compact(base)
  for(const id of Object.keys(data.inspectedFilms)){
   assert.equal(data.standby[id][0].lines[0].url,base.items[id][0].lines[0].url)
-  if(!data.uhd[id])assert.equal(data.standby[id][0].lines.length,1)
+  if(!data.uhd[id])assert(data.standby[id][0].lines.length<=3)
  }
 })
 test('A faster unreviewed alternate cannot displace an inspected 1080p stream',async()=>{
@@ -46,4 +46,18 @@ test('A faster unreviewed alternate cannot displace an inspected 1080p stream',a
  const uhd={...alternate,width:3840,height:2160}
  assert.equal(orderLines([l,uhd])[0],uhd)
  assert.equal(orderLines([{...l,adSignals:2},alternate])[0],alternate)
+})
+
+test('Lite includes independent working alternatives for each single feature where available',()=>{
+ const data=compact(base)
+ const hosts=lines=>new Set(lines.map(l=>new URL(l.url).hostname)).size
+ for(const f of base.catalog.films){
+  if(f.episodeCount!==1)continue
+  const eligible=base.items[f.id][0].lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
+  const kept=data.standby[f.id]?.[0].lines||[]
+  assert.equal(kept.length,data.uhd[f.id]?eligible.length:Math.min(3,eligible.length))
+  if(eligible.length)assert.equal(kept[0].url,eligible[0].url)
+  assert(kept.every(l=>eligible.includes(l)))
+  assert.equal(hosts(kept),Math.min(kept.length,hosts(eligible)))
+ }
 })

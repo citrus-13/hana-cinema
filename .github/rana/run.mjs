@@ -7,7 +7,7 @@ import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
-const trustedProviders=new Set(['10','19',...providers.map(p=>String(p.line))])
+const trustedProviders=new Set(['10','19','212',...providers.map(p=>String(p.line))])
 const day=86400000
 function locations(state){
  const byId=new Map(),byFilm=new Map()

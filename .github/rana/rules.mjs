@@ -5,13 +5,14 @@ import {compareLines} from './quality.mjs'
 export const providers=JSON.parse(readFileSync(new URL('./providers.json',import.meta.url)))
 export const charts=['movie','tv','fresh','showing','top250']
 const sourceHosts={
+  212:['mujizybf08.com'],
   8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com','cdn.ryplay10.com','cdn.ryplay11.com','cdn4.ryplay4.com','cdn9.ryplay9.com','svip.ryplay15.com','svip.ryplay16.com'],
   13:['play.ly166.com:65'],15:['vod1.maowushi.com','vod2.maowushi.com','vod.guoluche.com','vod.360zyx.vip'],
   41:['b2.bdzybf22.com','b3.bdzybf22.com','vod6.bdzybf11.com'],22:['hn.bfvvs.com'],23:['hd.kuktxu.com'],27:['play.maoyanplay.top'],
   25:['play.modujx10.com','play.modujx11.com','play.modujx13.com','play.modujx15.com','play.modujx14.com','play.modujx16.com','play.modujx17.com'],
   10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
 }
-export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
+export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['mujizybf00.com','svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
@@ -40,6 +41,7 @@ export const mediaOK=(s,p)=>{
   if(file)return file.provider===p
   if(p==='commons')return openFilms.has(s)
   if(String(p)==='0')return s===bunnyFallback||s==='https://video.blender.org/object-storage/web_videos/020223f7-9721-4288-afab-71594f8d2411-1608.mp4'
+  if(String(p)==='212'&&!editionId(s))return false
   const u=new URL(s)
   return s.length<800&&s===u.href&&u.protocol==='https:'&&sourceHosts[p]?.includes(u.host)&&!u.username&&!u.password&&!/[?#@\\]/.test(s)&&/^\/[a-zA-Z0-9._/-]+\.m3u8$/i.test(u.pathname)
  }catch{return false}
@@ -155,6 +157,9 @@ export function firstPlayable(f,eps=[]){
 }
 // Keep checks scoped to a single stream URL. A replacement has to be screened again.
 const review=JSON.parse(readFileSync(new URL('./reviews.json',import.meta.url)))
+// Independent selections are pinned to one feature and one exact playlist.
+const editions=new Map(Object.entries(review.editions||{}))
+export const editionId=url=>typeof url==='string'?editions.get(digest(url)):undefined
 const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)
 // Only individually checked URLs can appear in the ten-point selection.
 const extendedHashes=new Set(review.extended||[])

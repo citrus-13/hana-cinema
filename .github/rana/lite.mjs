@@ -9,8 +9,21 @@ import assert from 'node:assert/strict'
 export function compact({catalog,items}){
  const standby={}
  for(const f of catalog.films){
-  if(!catalog.uhd?.[f.id]&&!catalog.inspectedFilms?.[f.id])continue
-  const eps=items[f.id].map(e=>({...e,lines:e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url)).slice(0,catalog.uhd?.[f.id]?undefined:1)}))
+  const uhd=!!catalog.uhd?.[f.id]
+  if(!uhd&&f.episodeCount!==1)continue
+  const eps=items[f.id].map(e=>{
+   const live=e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
+   if(uhd||live.length<2)return {...e,lines:live}
+   // Preserve the inspected default. Prefer independent hosts for the two spare slots.
+   const selected=[live[0]],hosts=new Set([new URL(live[0].url).hostname])
+   for(const l of live.slice(1).sort((a,b)=>Number(b.adSignals===0)-Number(a.adSignals===0))){
+    const host=new URL(l.url).hostname
+    if(!hosts.has(host)){selected.push(l);hosts.add(host)}
+    if(selected.length===3)break
+   }
+   for(const l of live)if(selected.length<3&&!selected.includes(l))selected.push(l)
+   return {...e,lines:selected}
+  })
   if(eps.length&&eps.every(e=>e.lines.length))standby[f.id]=eps
  }
  return {...catalog,films:catalog.films.map(f=>({...f,description:f.credit||f.language?f.description:'',backdrop:f.credit||f.language?f.backdrop:''})),standby}
