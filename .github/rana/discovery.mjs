@@ -2,7 +2,7 @@ import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
 import {onHold,firstPlayable,upgradeGoal,quietHD,providers,charts,acceptable,poster,fits,norm,digest,safeLabel,premiereDate} from './rules.mjs'
 import {fetchFeed} from './feeds.mjs'
-import {seasonsToScan,seasonRow,confirmedSeason} from './season-backfill.mjs'
+import {seasonsToScan,seasonRow,confirmedSeason,seasonLookups as planSeasons,identifySeason} from './season-backfill.mjs'
 
 const delay=n=>new Promise(resolve=>setTimeout(resolve,n))
 export const unique=arr=>[...new Set(arr)]
@@ -11,6 +11,13 @@ export function chartEntries(board){
  return distinct(charts.flatMap(t=>board[t].map(x=>({...x,tv:t==='tv'}))))
 }
 const isSeries=row=>['综艺','剧集'].includes(row.kind)||row.episodes.length>1
+// A season number can be written as 第三季, 第3季 or S03. Treat these
+// as equivalent only with the same independently identified TV subject.
+export function sameSeasonEdition(row,entry){
+ if(!entry?.tv||!row.subjectId||row.subjectId!==entry.id||row.year!==entry.year)return false
+ const a=identifySeason(row.title),b=identifySeason(entry.title)
+ return !!a&&a.number>1&&a.key===b?.key&&a.number===b.number&&fits({...row,title:entry.title},entry,true)
+}
 export async function subject(row){
  if(!/^\d{5,10}$/.test(row.subjectId))return
  const tv=isSeries(row)
@@ -27,7 +34,7 @@ export async function subject(row){
   const dates=(Array.isArray(doc.pubdate)?doc.pubdate:[]).map(s=>premiereDate(String(s).slice(0,10))).filter(Boolean).sort()
   if(dates.length)entry.premiere=dates[0]
  }
- return fits(row,entry,tv)?entry:null
+ return fits(row,entry,tv)||sameSeasonEdition(row,entry)?entry:null
 }
 export function lookup(catalog){
  const byId=new Map(),exact=new Map()
@@ -84,7 +91,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
- const seasonScan=plan.dry?{eligible:0,selected:[]}:seasonsToScan(state,now,plan.daily?8:5)
+ const seasonScan=seasonsToScan(state,now,plan.dry?1:plan.daily?8:5)
  const seasonCandidates=new Map()
  const seasonKnown=[]
 
@@ -100,7 +107,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const sameSeries=f.episodeCount>=3&&f.episodeCount===row.episodes.length&&norm(f.title).length>=4
    if(!sameSeries&&!overlap(f.actors,row.actors)&&!overlap(f.director,row.director))return
    if(!x.tv&&row.episodes.length!==1)return
-  }else if(!fits(row,x,x.tv))return
+  }else if(!fits(row,x,x.tv)&&!sameSeasonEdition(row,x))return
   if(!x.localId&&!x.film&&state.catalog.films.some(f=>!f.doubanId&&f.year===x.year&&norm(f.title)===norm(x.title)))return
   const existing=x.film&&state.items[x.film.id]
   const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
@@ -174,19 +181,19 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   }
  }))
  for(const {row,p,x} of seasonKnown)consider(row,p,x)
- const orderedSeason=[...seasonCandidates.entries()].sort(([a],[b])=>a.localeCompare(b))
- const seasonOffset=Math.floor(now/10800000)%Math.max(1,orderedSeason.length)
- let seasonBudget=plan.daily?8:4
+ if(!plan.dry&&seasonScan.selected.length)state.seasonAfter=seasonScan.selected.at(-1).key
+ const orderedSeason=planSeasons(seasonCandidates,state.seasonNumbers)
  let seasonLookups=0,seasonMatched=0
- for(const [,choices] of orderedSeason.slice(seasonOffset).concat(orderedSeason.slice(0,seasonOffset))){
-  // Ambiguous versions of the same season are left for manual resolution.
-  if(choices.size!==1||seasonBudget<=0)continue
-  const rows=choices.values().next().value
+ for(const rows of orderedSeason.slice(0,plan.dry?1:plan.daily?8:5)){
   const {row,family,number}=rows[0]
-  seasonBudget--;seasonLookups++
+  seasonLookups++
   try{
    const release=await lookupSubject(row)
-   if(confirmedSeason(family,number,release,now)){
+   if(!plan.dry){
+    state.seasonNumbers??={}
+    state.seasonNumbers[family.key]=number
+   }
+   if(confirmedSeason(family,number,release,now)&&sameSeasonEdition(row,release)&&!excluded(release)){
     seasonMatched++
     for(const entry of rows)consider(entry.row,entry.p,release)
    }

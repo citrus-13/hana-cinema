@@ -1,4 +1,4 @@
-import {norm,firstPlayable,premiereDate} from './rules.mjs'
+import {norm,episodeEligible,premiereDate} from './rules.mjs'
 
 const supported=new Set(['剧集','动漫','纪录片','综艺'])
 const digits='零一二三四五六七八九'
@@ -7,10 +7,9 @@ const yearOf=(f)=>/^\d{4}$/.test(f?.year)?Number(f.year):0
 const seasonNo=raw=>{
  const s=raw.replaceAll('〇','零').replaceAll('两','二')
  if(/^\d+$/.test(s))return Number(s)
- if(s.length===1)return digits.indexOf(s)
- const [t,u]=s.split('十')
- if(u!==undefined)return (t?digits.indexOf(t):1)*10+(u?digits.indexOf(u):0)
- return 0
+ if(/^[一二三四五六七八九]$/.test(s))return digits.indexOf(s)
+ const m=s.match(/^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/)
+ return m?(m[1]?digits.indexOf(m[1]):1)*10+(m[2]?digits.indexOf(m[2]):0):0
 }
 export function identifySeason(title){
  const value=String(title||'').normalize('NFKC').trim()
@@ -22,7 +21,7 @@ export function identifySeason(title){
 }
 const people=f=>String(f?.actors||'').split(/[、,，/|;]/u).map(norm).filter(x=>x.length>=2&&!/^(?:未知|演员|佚名|不详|暂无)$/.test(x))
 const overlap=(a,b)=>{const cast=new Set(people(a));return people(b).some(x=>cast.has(x))}
-const trustedEpisode=(f,items)=>!f.failed&&Number(f.verified)>0&&firstPlayable(f,items[f.id])?.lines.some(l=>l.state==='ok')
+const trustedEpisode=(f,items)=>!f.failed&&Number(f.verified)>0&&items[f.id]?.some(e=>episodeEligible(f,e)&&e.lines.some(l=>l.state==='ok'))
 const seasonKey=(f,s)=>f.kind+'|'+s.key
 export function seasonsToScan(state,now,limit=5){
  const all=state.catalog.films,groups=new Map()
@@ -44,7 +43,8 @@ export function seasonsToScan(state,now,limit=5){
   if(s.key.length<2)continue
   const k=seasonKey(f,s),group=groups.get(k)
   if(!group)groups.set(k,[{f,s}])
-  else if(!group.some(x=>x.s.number===1)&&group.some(x=>x.s.number>1&&yearOf(x.f)>=yearOf(f)&&overlap(f,x.f)))group.push({f,s})
+  else if(!group.some(x=>x.s.number===1&&!x.s.implicit)&&
+          (group.some(x=>x.s.implicit)||group.some(x=>x.s.number>1&&yearOf(x.f)>=yearOf(f)&&overlap(f,x.f))))group.push({f,s})
  }
  const eligible=[]
  for(const [key,group] of groups){
@@ -54,7 +54,9 @@ export function seasonsToScan(state,now,limit=5){
   eligible.push({key,name:s.name,base:s.key,first:f,implicit:Boolean(s.implicit),known:group.filter(x=>x.s.number>1)})
  }
  eligible.sort((a,b)=>a.key.localeCompare(b.key))
- const offset=(Math.floor(now/10800000)*limit)%Math.max(1,eligible.length)
+ // Resume after the last series even if a scheduled run was delayed or the batch size changed.
+ const next=state.seasonAfter?eligible.findIndex(f=>f.key.localeCompare(state.seasonAfter)>0):-1
+ const offset=state.seasonAfter?Math.max(next,0):(Math.floor(now/10800000)*limit)%Math.max(1,eligible.length)
  return {eligible:eligible.length, selected:eligible.slice(offset).concat(eligible.slice(0,offset)).slice(0,limit)}
 }
 export function seasonRow(seed,row,now){
@@ -67,12 +69,14 @@ export function seasonRow(seed,row,now){
  if(same.length>1)return null
  if(same.length===1){
   const f=same[0].f
+  if(row.subjectId&&f.doubanId&&row.subjectId!==f.doubanId)return null
   return row.year===f.year&&(row.subjectId&&f.doubanId&&row.subjectId===f.doubanId
     ||norm(row.title)===norm(f.title)&&overlap(f,row))?{number:s.number,existing:f}:null
  }
  // For unknown titles require a separately resolvable metadata ID and a shared
  // cast member with the first season or another previously verified season.
  if(seed.implicit&&y<=yearOf(seed.first)||!/^\d{5,10}$/.test(row.subjectId)||row.subjectId===seed.first.doubanId
+    ||seed.known.some(({f})=>f.doubanId===row.subjectId)
     ||!overlap(seed.first,row)&&!seed.known.some(({f})=>f.verified&&!f.failed&&overlap(f,row)))return null
  return {number:s.number}
 }
@@ -81,4 +85,25 @@ export function confirmedSeason(seed,number,entry,now){
  return entry?.tv&&s?.key===seed.base&&s.number===number
   &&yearOf(entry)>=yearOf(seed.first)&&yearOf(entry)<=new Date(now).getUTCFullYear()
   &&(!premiereDate(entry.premiere)||Date.parse(entry.premiere)<=now)
+}
+
+// A visit to a large series must not consume every lookup or always start with season two.
+export function seasonLookups(candidates,last={}){
+ const families=new Map()
+ for(const choices of candidates.values()){
+  if(choices.size!==1)continue
+  const rows=choices.values().next().value
+  const key=rows[0].family.key
+  if(!families.has(key))families.set(key,[])
+  families.get(key).push(rows)
+ }
+ const lists=[]
+ for(const key of [...families.keys()].sort()){
+  const rows=families.get(key).sort((a,b)=>a[0].number-b[0].number)
+  const i=rows.findIndex(r=>r[0].number>(last[key]||0))
+  lists.push(i>0?rows.slice(i).concat(rows.slice(0,i)):rows)
+ }
+ const schedule=[]
+ for(let i=0;lists.some(list=>i<list.length);i++)for(const list of lists)if(list[i])schedule.push(list[i])
+ return schedule
 }
