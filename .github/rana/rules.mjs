@@ -162,7 +162,11 @@ const editions=new Map(Object.entries(review.editions||{}))
 export const editionId=url=>typeof url==='string'?editions.get(digest(url)):undefined
 // A season shares one title ID. Bind its reviewed playlists to individual episode keys as well.
 const episodePins=new Map(Object.entries(review.episodePins||{}))
-export const editionEpisode=url=>typeof url==='string'?episodePins.get(digest(url)):undefined
+// These sources also serve ordinary unreviewed releases. A checked episode is
+// pinned to its title, episode and provider without granting access to a new host.
+const boundEpisodes=new Map(Object.entries(review.boundEpisodes||{}))
+export const episodeBinding=url=>typeof url==='string'?boundEpisodes.get(digest(url)):undefined
+export const editionEpisode=url=>typeof url==='string'?(episodePins.get(digest(url))??episodeBinding(url)?.key):undefined
 const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)
 // Only individually checked URLs can appear in the ten-point selection.
 const extendedHashes=new Set(review.extended||[])

@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {editionId,editionEpisode,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {editionId,editionEpisode,episodeBinding,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -17,6 +17,11 @@ const allowedLine=new Set('provider label url state ms checkedAt width height bi
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
 function guardUrl(url,key,provider,episode){
+ const bound=episodeBinding(url)
+ if(bound){
+  assert(bound.id===key&&bound.provider===provider&&mediaOK(url,provider),'incorrect bound episode source')
+  assert(bound.key===episode,'incorrect selected episode mapping')
+ }
  const selected=editionId(url)
  if(provider==='212'||selected)assert(provider==='212'&&selected===key&&mediaOK(url,provider),'incorrect selected edition mapping')
  if(selected)assert((editionEpisode(url)||'1')===episode,'incorrect selected episode mapping')

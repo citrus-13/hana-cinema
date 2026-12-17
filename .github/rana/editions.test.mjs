@@ -48,3 +48,20 @@ test('Lite retains all episodes of a reviewed season in order and never substitu
   assert(embedded.every(e=>e.lines.length===1&&editionEpisode(e.lines[0].url)===e.key))
  }
 })
+test('A bound episode from a regular provider cannot change episode, title or provider',async()=>{
+ const {episodeBinding}=await import('./rules.mjs')
+ const match=Object.entries(base.items).find(([,eps])=>eps.length>1&&eps[0].lines.some(l=>episodeBinding(l.url)))
+ assert(match)
+ const [id,eps]=match
+ const line=eps[0].lines.find(l=>episodeBinding(l.url))
+ assert.deepEqual(episodeBinding(line.url),{id,provider:line.provider,key:eps[0].key})
+ for(const [target,idx,provider,pattern] of [
+  [id,1,line.provider,/incorrect selected episode mapping/],
+  [Object.keys(base.items).find(key=>key!==id),0,line.provider,/incorrect bound episode source/],
+  [id,0,'212',/incorrect bound episode source/]
+ ]){
+  const modified=structuredClone(base)
+  modified.items[target][idx].lines.push({...line,provider})
+  assert.throws(()=>validate(modified,base),pattern)
+ }
+})
