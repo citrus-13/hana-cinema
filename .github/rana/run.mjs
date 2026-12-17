@@ -204,7 +204,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
  return stats
 }

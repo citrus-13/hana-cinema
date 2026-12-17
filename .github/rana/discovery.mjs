@@ -1,3 +1,4 @@
+import {moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
 import {onHold,firstPlayable,upgradeGoal,quietHD,providers,charts,acceptable,poster,fits,norm,digest,safeLabel,premiereDate} from './rules.mjs'
@@ -18,7 +19,7 @@ export function sameSeasonEdition(row,entry){
  const a=identifySeason(row.title),b=identifySeason(entry.title)
  return !!a&&a.number>1&&a.key===b?.key&&a.number===b.number&&fits({...row,title:entry.title},entry,true)
 }
-export async function subject(row){
+export async function subject(row,alternatives=[]){
  if(!/^\d{5,10}$/.test(row.subjectId))return
  const tv=isSeries(row)
  const r=await fetch('https://m.douban.com/rexxar/api/v2/'+(tv?'tv':'movie')+'/'+row.subjectId,{
@@ -34,7 +35,9 @@ export async function subject(row){
   const dates=(Array.isArray(doc.pubdate)?doc.pubdate:[]).map(s=>premiereDate(String(s).slice(0,10))).filter(Boolean).sort()
   if(dates.length)entry.premiere=dates[0]
  }
- return fits(row,entry,tv)||sameSeasonEdition(row,entry)?entry:null
+ // One subject request covers multiple releases. A dubbed title may precede the exact match.
+ return [row,...alternatives].some(candidate=>candidate.subjectId===entry.id&&
+   (fits(candidate,entry,tv)||sameSeasonEdition(candidate,entry)))?entry:null
 }
 export function lookup(catalog){
  const byId=new Map(),exact=new Map()
@@ -92,6 +95,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
  const seasonScan=seasonsToScan(state,now,plan.dry?1:plan.daily?8:5)
+ const movieScan=moviesToScan(state,now,plan.dry?1:3)
+ const movieCandidates=new Map()
  const seasonCandidates=new Map()
  const seasonKnown=[]
 
@@ -148,6 +153,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
+  for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
   for(const x of desired)jobs.push({mode:'search',query:x.title,target:x})
   for(const task of jobs){
    if(errors>=3)break
@@ -157,6 +163,22 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     if(rows.length&&task.mode==='latest')requested.add(p.line)
     for(const row of rows){
      if(!acceptable(row,p.line))continue
+     if(task.movie){
+      const family=task.movie,m=movieRow(family,row,now)
+      if(!m)continue
+      const current=idx.byId.get(row.subjectId)
+      if(current?.film){
+       const f=known.get(current.film.id)
+       if(f?.kind===row.kind&&f.episodeCount===1&&f.doubanId===row.subjectId)consider(row,p,current)
+       continue
+      }
+      const k=family.key+'|'+m.number
+      if(!movieCandidates.has(k))movieCandidates.set(k,new Map())
+      const versions=movieCandidates.get(k)
+      if(!versions.has(row.subjectId))versions.set(row.subjectId,[])
+      versions.get(row.subjectId).push({row,p,family,number:m.number})
+      continue
+     }
      if(task.family){
       const m=seasonRow(task.family,row,now)
       if(!m)continue
@@ -202,9 +224,29 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }
  stats.seasonSeries=seasonScan.eligible;stats.seasonScanned=seasonScan.selected.length
  stats.seasonLookups=seasonLookups;stats.seasonMatched=seasonMatched
- let budget=plan.dry?0:Math.max(0,12-seasonLookups)
+ if(!plan.dry&&movieScan.selected.length)state.movieAfter=movieScan.selected.at(-1).key
+ const movies=planSeasons(movieCandidates,state.movieNumbers)
+ let movieLookups=0,movieMatched=0
+ for(const rows of movies.slice(0,plan.dry?1:3)){
+  const {family,number}=rows[0]
+  movieLookups++
+  try{
+   const release=await lookupSubject(rows[0].row,rows.slice(1).map(r=>r.row))
+   if(!plan.dry){
+    state.movieNumbers??={}
+    state.movieNumbers[family.key]=number
+   }
+   const matches=rows.filter(({row})=>confirmedMovie(family,number,row,release,now))
+   if(matches.length)movieMatched++
+   for(const {row,p} of matches)consider(row,p,release)
+  }catch{break}
+  await wait(400)
+ }
+ stats.movieSeries=movieScan.eligible;stats.movieScanned=movieScan.selected.length
+ stats.movieLookups=movieLookups;stats.movieMatched=movieMatched
+ let budget=plan.dry?0:Math.max(0,12-seasonLookups-movieLookups)
  if(!plan.dry){
-  const review=await refreshRatings(state,now,lookupSubject,wait)
+  const review=await refreshRatings(state,now,lookupSubject,wait,Math.min(3,budget))
   budget=review.paused?0:budget-review.attempted
   stats.scoresUpdated=review.changed
  }

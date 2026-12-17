@@ -17,7 +17,7 @@ const season = title => {
   const number = match ? ordinal(match[2] ?? match[3] ?? match[4]) : 0;
   return number > 0 && key(match[1]).length >= 2 ? {base:key(match[1]), number} : null;
 };
-const parsePart = title => {
+export const parsePart = title => {
   const clean = normalize(title);
   if (/\d{3,}(?:\s*[:：]|$)/u.test(clean)) return null;
   const m = clean.match(/^(.*?)\s*(?:第\s*([0-9零〇一二两三四五六七八九十]+)\s*部|(?:\bpart\s*|\s*)(\d{1,2}))(?:\s*[:：]\s*.+)?$/u);
@@ -38,13 +38,26 @@ const bySubject = id => f => subject(f) === id && f.kind==='电影';
 const byTitle = (title, y) => f => key(f.title)===key(title) && year(f)===y && f.kind==='电影';
 // These collections are explicit because release titles alone do not describe the sequence.
 // The Wandering Earth uses release/watch order, not the prequel's story chronology.
-const films = [
- ['1291841','1299131','1294240'].map(bySubject),
- ['1291571','1291572','1291552'].map(bySubject),
- ['1295038','1296996','1291544','1309055','1457217',
-   null,'2051007','3011235'].map(x => x ? bySubject(x) : f => byTitle('哈利波特与混血王子',2009)(f) || byTitle('哈利波特6混血王子',2009)(f)),
- [byTitle('流浪地球',2019),byTitle('流浪地球2',2023)],
+export const filmSeries = [
+ ['教父',['1291841','1299131','1294240']],
+ ['指环王',['1291571','1291572','1291552']],
+ ['哈利波特',['1295038','1296996','1291544','1309055','1457217',null,'2051007','3011235']],
+ ['流浪地球',['26266893','35267208']],
+ ['蝙蝠侠',['1309069','1851857','3395373']],
+ ['爱在',['1296339','1291990','10808442']],
+ ['哪吒之魔童',['26794435','34780991']],
+ ['蜘蛛侠',['26374197','30391186']],
+ ['黑客帝国',['1291843','1304141','1302467','34801038']],
+ ['无间道',['1307914','1307106','1307694']],
+ ['谍影重重',['1304102','1308767','1578507','3001077','26266072']],
+ ['冰川时代',['1291578','1437342','2357162','4914468','25797778']],
+ ['驯龙高手',['2353023','4824512','19899707']],
 ];
+const films = filmSeries.map(([name,ids])=>ids.map((id,i)=>{
+ if(name==='流浪地球')return f=>bySubject(id)(f)||(!subject(f)&&byTitle(i?'流浪地球2':'流浪地球',i?2023:2019)(f))
+ if(!id)return f=>byTitle('哈利波特与混血王子',2009)(f)||byTitle('哈利波特6混血王子',2009)(f)
+ return f=>subject(f)===id&&['电影','动漫'].includes(f.kind)&&Number(f.episodeCount)===1
+}));
 function unique(candidates, today, {known=false}={}) {
   if (!candidates.length) return null;
   const first=candidates[0];
@@ -54,7 +67,7 @@ function unique(candidates, today, {known=false}={}) {
 export function recommendNext(current, catalog, today=new Date().toISOString().slice(0,10)) {
   if (!valid(current) || !Array.isArray(catalog)) return null;
   const rest=catalog.filter(f=>valid(f)&&f.id!==current.id&&!sameEdition(f,current));
-  if (current.kind==='电影') {
+  if (current.kind==='电影'||current.kind==='动漫'&&Number(current.episodeCount)===1) {
     for (const sequence of films) {
       const i=sequence.findIndex(test=>test(current));
       if (i<0) continue;

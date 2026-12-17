@@ -4,13 +4,13 @@ import {readFileSync} from 'node:fs'
 const candidates=JSON.parse(readFileSync(new URL('./rating-candidates.json',import.meta.url)))
 // Rotate previously confirmed subject IDs outside the chart refresh. Use the same
 // per-job request budget as new releases and keep old scores on unavailable data.
-export async function refreshRatings(state,now,lookup,wait){
+export async function refreshRatings(state,now,lookup,wait,limit=3){
  const eligible=state.catalog.films.filter(f=>(f.doubanId||candidates[f.id])&&!f.credit&&f.verified&&f.year)
    .filter(f=>!['movie','tv','top250','fresh','showing'].some(tab=>state.catalog.board[tab].some(x=>x.id===f.doubanId&&Number(x.rate)>0)))
    .sort((a,b)=>a.id.localeCompare(b.id))
  const start=Math.floor(now/10800000)*3%Math.max(1,eligible.length)
  let changed=0,attempted=0
- for(const f of [...eligible.slice(start),...eligible.slice(0,start)].slice(0,3)){
+ for(const f of [...eligible.slice(start),...eligible.slice(0,start)].slice(0,limit)){
   attempted++
   try{
    const target=f.doubanId||candidates[f.id]

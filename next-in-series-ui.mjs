@@ -1,4 +1,4 @@
-import {recommendNext} from './next-in-series.mjs?v=1';
+import {recommendNext} from './next-in-series.mjs?v=2';
 const root=document.querySelector('#root');
 let catalog, pending, route='', panel;
 const load=()=> {
