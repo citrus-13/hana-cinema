@@ -12,7 +12,7 @@ const sourceHosts={
   25:['play.modujx10.com','play.modujx11.com','play.modujx13.com','play.modujx15.com','play.modujx14.com','play.modujx16.com','play.modujx17.com'],
   10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
 }
-export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['mujizybf00.com','svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
+export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['mujizybf00.com','mujizybf04.com','svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 export const safeLabel=(s,n=140)=>String(s||'').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,n)
@@ -160,6 +160,9 @@ const review=JSON.parse(readFileSync(new URL('./reviews.json',import.meta.url)))
 // Independent selections are pinned to one feature and one exact playlist.
 const editions=new Map(Object.entries(review.editions||{}))
 export const editionId=url=>typeof url==='string'?editions.get(digest(url)):undefined
+// A season shares one title ID. Bind its reviewed playlists to individual episode keys as well.
+const episodePins=new Map(Object.entries(review.episodePins||{}))
+export const editionEpisode=url=>typeof url==='string'?episodePins.get(digest(url)):undefined
 const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)
 // Only individually checked URLs can appear in the ten-point selection.
 const extendedHashes=new Set(review.extended||[])

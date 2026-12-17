@@ -26,3 +26,25 @@ test('An existing selected stream cannot move to another film',()=>{
  changed.items[other][0].lines.push({...l})
  assert.throws(()=>validate(changed,base),/incorrect selected edition mapping/)
 })
+test('A selected playlist cannot move to another episode of the same title',()=>{
+ const picked=Object.keys(base.items).find(k=>base.items[k][0]?.lines.some(l=>l.provider==='212'))
+ assert(picked)
+ const changed=structuredClone(base)
+ const line=changed.items[picked][0].lines.find(l=>l.provider==='212')
+ changed.items[picked].push({key:'999',title:'第999集',lines:[line]})
+ changed.catalog.films.find(f=>f.id===picked).episodeCount++
+ assert.throws(()=>validate(changed,base),/incorrect selected episode mapping/)
+})
+test('Lite retains all episodes of a reviewed season in order and never substitutes another episode',async()=>{
+ const {compact}=await import('./lite.mjs')
+ const {editionEpisode}=await import('./rules.mjs')
+ const snapshot=compact(base)
+ for(const f of base.catalog.films){
+  if(f.kind!=='剧集'||f.episodeCount<2||snapshot.uhd[f.id])continue
+  const eps=base.items[f.id]
+  if(!eps.every(ep=>ep.lines.some(l=>l.state==='ok'&&editionEpisode(l.url)===ep.key)))continue
+  const embedded=snapshot.standby[f.id]
+  assert.deepEqual(embedded.map(e=>e.key),eps.map(e=>e.key))
+  assert(embedded.every(e=>e.lines.length===1&&editionEpisode(e.lines[0].url)===e.key))
+ }
+})

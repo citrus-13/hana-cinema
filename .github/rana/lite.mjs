@@ -2,7 +2,7 @@ import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {readBase,validate} from './state.mjs'
-import {flagged,onHold} from './rules.mjs'
+import {flagged,onHold,editionEpisode} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 // Regenerate just the inert public data element and keep all executable assets unchanged.
@@ -10,9 +10,13 @@ export function compact({catalog,items}){
  const standby={}
  for(const f of catalog.films){
   const uhd=!!catalog.uhd?.[f.id]
-  if(!uhd&&f.episodeCount!==1)continue
+  // Keep the entire checked season usable if an episode shard times out.
+  const season=f.kind==='剧集'&&f.episodeCount>1&&items[f.id].every(e=>
+   e.lines.some(l=>l.state==='ok'&&editionEpisode(l.url)===e.key&&!flagged(f,l)&&!onHold(l.url)))
+  if(!season&&!uhd&&f.episodeCount!==1)continue
   const eps=items[f.id].map(e=>{
    const live=e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
+   if(season&&!uhd)return {...e,lines:live.filter(l=>editionEpisode(l.url)===e.key).slice(0,1)}
    if(uhd||live.length<2)return {...e,lines:live}
    // Preserve the inspected default. Prefer independent hosts for the two spare slots.
    const selected=[live[0]],hosts=new Set([new URL(live[0].url).hostname])

@@ -2,7 +2,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {editionId,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {editionId,editionEpisode,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -16,9 +16,10 @@ const allowedFilm=new Set('id title kind year alias language area actors directo
 const allowedLine=new Set('provider label url state ms checkedAt width height bitrate adSignals sizeBytes'.split(' '))
 const id=/^[a-f0-9]{20}$/
 const validateKeys=(x,allowed)=>assert(Object.keys(x).every(k=>allowed.has(k)),'unexpected metadata field')
-function guardUrl(url,key,provider){
+function guardUrl(url,key,provider,episode){
  const selected=editionId(url)
  if(provider==='212'||selected)assert(provider==='212'&&selected===key&&mediaOK(url,provider),'incorrect selected edition mapping')
+ if(selected)assert((editionEpisode(url)||'1')===episode,'incorrect selected episode mapping')
  const file=reviewedFile(url)
  if(file){
   assert(file.id===key&&file.provider===provider,'incorrect public release mapping')
@@ -83,7 +84,7 @@ export function validate(state,base){
   for(const ep of es){
    assert(!keys.has(ep.key)&&ep.key&&ep.lines.length>0,'invalid episode');keys.add(ep.key)
    for(const l of ep.lines){
-    validateKeys(l,allowedLine);guardUrl(l.url,key,l.provider)
+    validateKeys(l,allowedLine);guardUrl(l.url,key,l.provider,ep.key)
     if('sizeBytes' in l)assert(!!reviewedFile(l.url)&&Number.isSafeInteger(l.sizeBytes)&&l.sizeBytes>0,'unverified file size')
     if(!saved.has(l.url))assert(mediaOK(l.url,l.provider)&&l.state==='ok'&&l.width>0&&l.height>0,'unverified new stream')
    }

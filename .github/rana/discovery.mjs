@@ -124,7 +124,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
       return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id])
     })
   if(!want.length)return
-  const newPart=ep=>!existing?.some(e=>e.key===ep.key)
+  const newPart=ep=>!existing?.some(e=>e.key===ep.key&&
+    (row.kind!=='剧集'||e.lines.some(l=>l.state==='ok'&&!onHold(l.url))))
   want.sort((a,b)=>Number(newPart(b))-Number(newPart(a)))
   // Fill missing episodes in sequence before looking for alternate lines.
   if(row.kind==='剧集')want.sort((a,b)=>Number(newPart(b))-Number(newPart(a))||a.key.localeCompare(b.key,'zh-Hans',{numeric:true}))

@@ -18,7 +18,7 @@ function locations(state){
  return {byId,byFilm}
 }
 export function regular(state,job,now){
- const primary=[],extras=[],retries=[],untested=[],priority=[]
+ const primary=[],extras=[],retries=[],untested=[],priority=[],gaps=[]
  for(const film of state.catalog.films){
   // Only pinned URLs may bypass the ordinary feature-length requirement.
   // Revisit both the primary and the standby even after a previous failure.
@@ -31,14 +31,17 @@ export function regular(state,job,now){
    }
    continue
   }
+  const missing=[]
   let first=true
   let fallback,alternative
   const opening=firstPlayable(film,state.items[film.id])
   const chosen=film.kind==='综艺'?[...state.items[film.id]].reverse():state.items[film.id]
   for(const ep of chosen){
    if(!episodeEligible(film,ep))continue
+   const gap=film.kind==='剧集'&&film.verified&&!ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))
+   let candidate
    for(const l of ep.lines){
-    if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
+    if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider)||onHold(l.url))continue
     const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
     if(l.width>=3840&&l.height>=1500){
      if(job.dry||age>=12*3600000)priority.push({film,ep,l,age})
@@ -49,6 +52,10 @@ export function regular(state,job,now){
      first=false
      list.push({film,ep,l,age})
     }else if(film.verified&&l.state==='unknown'&&age>=day){
+     if(gap){
+      if(!candidate||age>candidate.age)candidate={film,ep,l,age}
+      continue
+     }
      // Test at most one alternate per title. Prefer the actual start episode.
      const score=(ep===opening?2:0)+(!quietHD(film,ep.lines[0])?4:0)+(['22','23','41'].includes(l.provider)?1:0)
      if(!alternative||score>alternative.score||score===alternative.score&&age>alternative.age)alternative={film,ep,l,age,score}
@@ -56,8 +63,10 @@ export function regular(state,job,now){
      fallback={film,ep,l,age}
     }
    }
+   if(candidate)missing.push(candidate)
    if(!film.verified&&fallback)break
   }
+  if(missing.length)gaps.push(missing.sort((a,b)=>b.age-a.age||a.ep.key.localeCompare(b.ep.key,'zh-Hans',{numeric:true})))
   if(fallback)retries.push(fallback)
   if(alternative)untested.push(alternative)
  }
@@ -72,7 +81,17 @@ export function regular(state,job,now){
  // Budget enough per slot for a daily round of active titles. Rotate alternates separately.
  untested.sort((a,b)=>b.score-a.score||b.age-a.age||a.film.id.localeCompare(b.film.id))
  const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
- return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pick(extras,Math.min(85,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
+ // Share the existing recheck budget across titles. Keep the cursor in the private draft.
+ gaps.sort((a,b)=>a[0].film.id.localeCompare(b[0].film.id))
+ const start=gaps.findIndex(g=>g[0].film.id.localeCompare(state.episodeAfter||'')>0)
+ const rotated=start>0?gaps.slice(start).concat(gaps.slice(0,start)):gaps
+ const pending=[]
+ for(let i=0;i<4&&pending.length<24;i++)for(const g of rotated){
+  if(g[i])pending.push(g[i])
+  if(pending.length===24)break
+ }
+ if(pending.length)state.episodeAfter=pending.at(-1).film.id
+ return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()

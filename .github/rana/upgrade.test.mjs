@@ -34,3 +34,25 @@ test('The open 4K movie and fallback are pinned to the reviewed URLs',()=>{
  assert.equal(upgradeGoal(f,[{lines:[scope]}]),'uhd')
  assert.equal(quietHD(f,full),true)
 })
+test('Previously unchecked episodes are probed in rotation without duplicating alternate URLs',()=>{
+ const films=Array.from({length:30},(_,i)=>({...f,id:'series'+String(i).padStart(2,'0'),episodeCount:8}))
+ const s={catalog:{films},items:{},misses:{}}
+ const now=Date.now()
+ for(const v of films)s.items[v.id]=Array.from({length:8},(_,i)=>({key:String(i+1),title:'第'+(i+1)+'集',lines:['a','b'].map(n=>({...line,url:line.url.replace('/a/','/'+v.id+i+n+'/'),state:i?'unknown':'ok',checkedAt:i?0:now}))}))
+ const batch=regular(s,{},now)
+ assert.equal(batch.length,24)
+ assert.equal(new Set(batch.map(x=>x.film.id)).size,24)
+ assert(batch.every(x=>x.ep.key==='2'))
+ const cursor=s.episodeAfter
+ regular(s,{dry:true},now)
+ assert.equal(s.episodeAfter,cursor)
+ const next=regular(s,{},now)
+ assert.equal(new Set([...batch,...next].map(x=>x.film.id)).size,30)
+ s.catalog.films=films.slice(0,1)
+ const eps=s.items[films[0].id]
+ eps[1].lines[0].checkedAt=now
+ eps[2].title='预告'
+ const small=regular(s,{},now)
+ assert.deepEqual(small.map(t=>t.ep.key),['2','4','5','6'])
+ assert.equal(small[0].l,eps[1].lines[1])
+})
