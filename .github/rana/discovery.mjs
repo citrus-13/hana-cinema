@@ -2,6 +2,7 @@ import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
 import {onHold,firstPlayable,upgradeGoal,quietHD,providers,charts,acceptable,poster,fits,norm,digest,safeLabel,premiereDate} from './rules.mjs'
 import {fetchFeed} from './feeds.mjs'
+import {seasonsToScan,seasonRow,confirmedSeason} from './season-backfill.mjs'
 
 const delay=n=>new Promise(resolve=>setTimeout(resolve,n))
 export const unique=arr=>[...new Set(arr)]
@@ -83,6 +84,10 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const queue=new Map((state.queue||[]).filter(q=>now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
+ const seasonScan=plan.dry?{eligible:0,selected:[]}:seasonsToScan(state,now,plan.daily?8:5)
+ const seasonCandidates=new Map()
+ const seasonKnown=[]
+
  let collected=0
  function consider(row,p,x){
   if(!x||excluded(x)||excluded(row)||!acceptable(row,p.line))return
@@ -135,6 +140,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   let errors=0
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
+  for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const x of desired)jobs.push({mode:'search',query:x.title,target:x})
   for(const task of jobs){
    if(errors>=3)break
@@ -144,6 +150,21 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     if(rows.length&&task.mode==='latest')requested.add(p.line)
     for(const row of rows){
      if(!acceptable(row,p.line))continue
+     if(task.family){
+      const m=seasonRow(task.family,row,now)
+      if(!m)continue
+      if(m.existing){
+       const x=idx.byId.get(m.existing.doubanId||'local-'+m.existing.id)
+       if(x)seasonKnown.push({row,p,x})
+      }else{
+       const key=task.family.key+'|'+m.number
+       if(!seasonCandidates.has(key))seasonCandidates.set(key,new Map())
+       const entries=seasonCandidates.get(key)
+       if(!entries.has(row.subjectId))entries.set(row.subjectId,[])
+       entries.get(row.subjectId).push({row,p,family:task.family,number:m.number})
+      }
+      continue
+     }
      const x=task.target||idx.byId.get(row.subjectId)||idx.exact.get(norm(row.title)+'|'+row.year)
      if(x)consider(row,p,x)
      else if(task.mode==='latest'&&row.subjectId&&Number(row.year)>=new Date(now).getUTCFullYear()-1)deferred.push({row,p})
@@ -152,7 +173,29 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }
  }))
- let budget=plan.dry?0:12
+ for(const {row,p,x} of seasonKnown)consider(row,p,x)
+ const orderedSeason=[...seasonCandidates.entries()].sort(([a],[b])=>a.localeCompare(b))
+ const seasonOffset=Math.floor(now/10800000)%Math.max(1,orderedSeason.length)
+ let seasonBudget=plan.daily?8:4
+ let seasonLookups=0,seasonMatched=0
+ for(const [,choices] of orderedSeason.slice(seasonOffset).concat(orderedSeason.slice(0,seasonOffset))){
+  // Ambiguous versions of the same season are left for manual resolution.
+  if(choices.size!==1||seasonBudget<=0)continue
+  const rows=choices.values().next().value
+  const {row,family,number}=rows[0]
+  seasonBudget--;seasonLookups++
+  try{
+   const release=await lookupSubject(row)
+   if(confirmedSeason(family,number,release,now)){
+    seasonMatched++
+    for(const entry of rows)consider(entry.row,entry.p,release)
+   }
+  }catch{break}
+  await wait(400)
+ }
+ stats.seasonSeries=seasonScan.eligible;stats.seasonScanned=seasonScan.selected.length
+ stats.seasonLookups=seasonLookups;stats.seasonMatched=seasonMatched
+ let budget=plan.dry?0:Math.max(0,12-seasonLookups)
  if(!plan.dry){
   const review=await refreshRatings(state,now,lookupSubject,wait)
   budget=review.paused?0:budget-review.attempted
