@@ -1,3 +1,4 @@
+import {orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -18,7 +19,7 @@ function locations(state){
  return {byId,byFilm}
 }
 export function regular(state,job,now){
- const primary=[],extras=[],retries=[],untested=[],priority=[],gaps=[]
+ const variety=[],primary=[],extras=[],retries=[],untested=[],priority=[],gaps=[]
  for(const film of state.catalog.films){
   // Only pinned URLs may bypass the ordinary feature-length requirement.
   // Revisit both the primary and the standby even after a previous failure.
@@ -31,14 +32,16 @@ export function regular(state,job,now){
    }
    continue
   }
+  const hot=comedy(film)&&recent(film,now)&&!excluded(film)&&!paidRelease(film)
   const missing=[]
   let first=true
   let fallback,alternative
   const opening=firstPlayable(film,state.items[film.id])
   const chosen=film.kind==='综艺'?[...state.items[film.id]].reverse():state.items[film.id]
   for(const ep of chosen){
-   if(!episodeEligible(film,ep))continue
-   const gap=film.kind==='剧集'&&film.verified&&!ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))
+   if(!episodeEligible(film,ep)||paidRelease(film)||paidRelease(ep))continue
+   if(film.kind==='综艺'&&!mainPart(film,ep,now))continue
+   const gap=(hot||film.kind==='剧集')&&!ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))
    let candidate
    for(const l of ep.lines){
     if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider)||onHold(l.url))continue
@@ -51,7 +54,7 @@ export function regular(state,job,now){
      const list=first?primary:extras
      first=false
      list.push({film,ep,l,age})
-    }else if(film.verified&&l.state==='unknown'&&age>=day){
+    }else if((film.verified||gap)&&(l.state==='unknown'||gap&&l.state==='bad'&&age>=7*day)&&age>=day){
      if(gap){
       if(!candidate||age>candidate.age)candidate={film,ep,l,age}
       continue
@@ -63,7 +66,7 @@ export function regular(state,job,now){
      fallback={film,ep,l,age}
     }
    }
-   if(candidate)missing.push(candidate)
+   if(candidate)(hot?variety:missing).push(candidate)
    if(!film.verified&&fallback)break
   }
   if(missing.length)gaps.push(missing.sort((a,b)=>b.age-a.age||a.ep.key.localeCompare(b.ep.key,'zh-Hans',{numeric:true})))
@@ -85,12 +88,23 @@ export function regular(state,job,now){
  gaps.sort((a,b)=>a[0].film.id.localeCompare(b[0].film.id))
  const start=gaps.findIndex(g=>g[0].film.id.localeCompare(state.episodeAfter||'')>0)
  const rotated=start>0?gaps.slice(start).concat(gaps.slice(0,start)):gaps
+ variety.sort((a,b)=>b.film.year.localeCompare(a.film.year)||b.ep.key.localeCompare(a.ep.key,'zh-Hans',{numeric:true}))
  const pending=[]
- for(let i=0;i<4&&pending.length<24;i++)for(const g of rotated){
-  if(g[i])pending.push(g[i])
-  if(pending.length===24)break
+ const counts=new Map()
+ for(const t of variety){
+  const n=counts.get(t.film.id)||0
+  if(n>=(job.fill?8:2))continue
+  counts.set(t.film.id,n+1)
+  pending.push(t)
+  if(pending.length>=(job.fill?24:6))break
  }
- if(pending.length)state.episodeAfter=pending.at(-1).film.id
+ for(let i=0;i<4&&pending.length<(job.fill?40:24);i++)for(const g of rotated){
+  if(g[i])pending.push(g[i])
+  if(pending.length===(job.fill?40:24))break
+ }
+ const lastGap=pending.findLast(t=>t.film.kind==='剧集')
+ if(lastGap)state.episodeAfter=lastGap.film.id
+ if(job.fill)return pending
  return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
@@ -106,7 +120,7 @@ export function resultExisting(state,tests,metrics,now){
   const shortSeries=episodic(film)&&l.state==='ok'&&(
     state.timings[k]>0&&state.timings[k]<420||
     state.items[film.id].some(item=>item.key!==ep.key&&item.lines.some(alt=>alt.provider===l.provider&&alt.state==='ok')))
-  if(!episodeEligible(film,ep))continue
+  if(!episodeEligible(film,ep)||paidRelease(film)||!mainPart(film,ep,now))continue
   const accepted=fixed
    ?checkPlayback(r,'短集',fixed)&&Math.abs(r.duration-fixed)<=3
    :checkPlayback(r,knownShort?'短片':shortSeries?'短集':film.kind,state.timings[k]||knownShort)
@@ -131,6 +145,7 @@ export function resultExisting(state,tests,metrics,now){
  for(const film of affected){
   const eps=state.items[film.id]
   for(const ep of eps)ep.lines=orderLines(ep.lines)
+  if(film.kind==='综艺')orderParts(film,eps,now)
   summarize(film,eps)
  }
 }
@@ -139,18 +154,22 @@ export function resultNew(state,tests,metrics,now){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
-  if(excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
+  if(paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   let f=byId.get(x.id)
   if(x.localId){
    f=byFilm.get(x.localId)
    if(!f||f.doubanId||x.id!=='local-'+f.id||f.title!==x.title||f.year!==x.year||!episodeEligible(f,ep))continue
   }
-  if(f&&(f.year!==x.year||!x.tv&&f.episodeCount>1))continue
+  if(f&&(excluded(f)||f.kind!==row.kind||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
+  if(row.kind==='综艺'&&r?.duration<900)continue
+  if(row.kind==='剧集'&&ep.key==='1-2'){
+   if(!/^第0?1[-+至]0?2集$/.test(ep.title)||r?.duration<3600||f&&state.items[f.id].some(e=>['1','2'].includes(e.key)))continue
+  }else if(f&&row.kind==='剧集'&&['1','2'].includes(ep.key)&&state.items[f.id].some(e=>e.key==='1-2'))continue
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
   if(!f){
    if(row.kind==='剧集'&&r.duration<900&&row.genres?.includes('短片'))continue
@@ -166,7 +185,7 @@ export function resultNew(state,tests,metrics,now){
    if(!x.tv&&es.length)continue
    entry={key:ep.key,title:x.tv?ep.title:'正片',lines:[]}
    es.push(entry);metrics.episodes++
-   es.sort((a,b)=>a.key.localeCompare(b.key,'zh-Hans',{numeric:true}))
+   orderParts(f,es,now)
    f.updated=now
   }
   const line=toLine(row,ep,num,r,now)
@@ -177,6 +196,7 @@ export function resultNew(state,tests,metrics,now){
   // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
   entry.lines=ranked
   if(prev&&ranked[0]===line)metrics.upgraded++
+  if(q.group)metrics[q.group+'Lines']=(metrics[q.group+'Lines']||0)+1
   metrics.newLines++
   globalUrls.add(line.url);state.timings[digest(line.url)]=r.duration
   delete state.retry[x.id]
@@ -195,7 +215,8 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  attach(state.catalog)
  await (deps.discover||discover)(state,job,stats,now)
  const review=regular(state,job,now)
- const pending=takeCandidates(state,job.dry?2:job.daily?60:job.charts?40:20)
+ const pending=takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
+ stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const targets=[...review.map(t=>t.l),...pending.map(q=>({url:q.ep.url,provider:String(q.num)}))]
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const results=targets.length?await run(targets.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
@@ -207,7 +228,9 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!stats.feeds&&!stats.updated.length)throw Error('All metadata requests failed, last publication retained')
  if(review.length>=5&&review.filter((_,i)=>results[i].ok).length===0)throw Error('Playback checks unavailable, last publication retained')
  resultExisting(state,review.map((t,i)=>({...t,r:results[i]})),stats,now)
- resultNew(state,pending.map((q,i)=>({q,r:results[review.length+i]})),stats,now)
+ const tested=pending.map((q,i)=>({q,r:results[review.length+i]}))
+ resultNew(state,tested,stats,now)
+ if(!job.dry)rememberFailures(state,tested,now)
  const attempted=new Set(pending.map(q=>q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
  // Avoid indefinite growth of the pending repair queue.
@@ -223,7 +246,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','喜剧综艺跟进 '+(stats.varietyTracked||0)+' 部，测试 '+stats.comedyTests+' 条，新增 '+(stats.comedyLines||0)+' 条。逐集轮查 '+(stats.partsScanned||0)+' 部，新增集或期 '+stats.episodes+' 条。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
  return stats
 }

@@ -143,9 +143,9 @@ export function attach(catalog){
 }
 export function plan(mode,now=Date.now()){
  const day=new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Paris',weekday:'short'}).format(now)
- if(!['check','discover','charts','daily','publish','bootstrap'].includes(mode))throw Error('unknown mode')
- return {discover:true,charts:mode!=='discover',daily:['daily','bootstrap'].includes(mode),
-  weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap'].includes(mode),dry:mode==='check'}
+ if(!['check','discover','charts','daily','publish','bootstrap','fill'].includes(mode))throw Error('unknown mode')
+ return {discover:true,fill:mode==='fill',charts:!['discover','fill'].includes(mode),daily:['daily','bootstrap'].includes(mode),
+  weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap','fill'].includes(mode),dry:mode==='check'}
 }
 
 // Use the same episode as the player on a first visit. Later episodes cannot

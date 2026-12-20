@@ -98,8 +98,19 @@ function chineseInteger(text) {
   return total + digit;
 }
 
+// Normalise full episodes before deduplication. An extra on the same
+// date must never consume the main episode's key or another part's slot.
+export function varietyKey(title){
+ const value=title.normalize('NFKC').replace(/\s/g,'')
+ const m=value.match(/^第?(20\d{6}|\d{1,3})(?:期|集)?(?:第\d+期)?(?:([上中下])|\(([一二三四五六七八九1-9])\)|-0?([1-9]))?$/)
+ if(!m)return ''
+ const part=Number(m[3]||m[4])||'零一二三四五六七八九'.indexOf(m[3])
+ return String(Number(m[1]))+(m[2]||(part>0?'-'+part:''))
+}
+
 function episodeKey(title, index, count, kind) {
   const name = title.normalize('NFKC').trim();
+  if(kind==='剧集'&&/^第0?1[-+至]0?2集$/.test(name))return '1-2'
   const numeral = '[0-9零〇一二两兩三四五六七八九十百千]+';
   const numbered = name.match(new RegExp(`^第?(${numeral})[集话話回期](?:[\\s._-]*(上|中|下))?`))
     || name.match(/^(?:S\d+\s*)?E(?:P(?:ISODE)?)?[\s._-]*0*(\d+)(?:\b|[集话話])/i)
@@ -146,7 +157,7 @@ function episodesFor(row, provider, kind) {
   }).filter(entry => entry.url);
   const seen = new Set();
   return entries.flatMap((entry, index) => {
-    const key = episodeKey(entry.title, index, entries.length, kind);
+    const key = kind==='综艺' ? varietyKey(entry.title)||entry.title.normalize('NFKC').replace(/\s/g,'') : episodeKey(entry.title, index, entries.length, kind);
     if (seen.has(key)) return [];
     seen.add(key);
     return [{ key, title: entry.title || `第${key}集`, url: entry.url }];

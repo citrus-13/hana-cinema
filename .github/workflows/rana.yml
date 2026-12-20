@@ -16,7 +16,7 @@ on:
         description: Run type (check is read only)
         type: choice
         default: check
-        options: [check, discover, charts, daily, publish, bootstrap]
+        options: [check, discover, charts, daily, publish, bootstrap, fill]
 permissions: {}
 concurrency:
   group: rana-library

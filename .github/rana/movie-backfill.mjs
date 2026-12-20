@@ -54,3 +54,16 @@ export function confirmedMovie(family,number,row,entry,now){
  return entry?.tv===false&&entry.id===row.subjectId&&dateOK(entry,now)&&!excluded(entry)
   &&!similar.test(entry.title)&&fits(row,entry,false)&&movieRow(family,row,now)?.number===number
 }
+
+// A skipped film in a curated collection has stronger evidence than a possible
+// sequel. Keep the general cursor moving even when a particular hole persists.
+export function collectionHoles(state,now,limit=2){
+ const verified=new Set(state.catalog.films.filter(f=>f.verified&&!f.failed).map(identity))
+ const families=moviesToScan(state,now,state.catalog.films.length).selected
+   .filter(f=>f.ids?.some(id=>id&&!verified.has(id)))
+   .sort((a,b)=>a.key.localeCompare(b.key))
+ const i=Math.max(0,families.findIndex(f=>f.key.localeCompare(state.collectionAfter||'')>0))
+ const result=families.slice(i).concat(families.slice(0,i)).slice(0,limit)
+ if(result.length)state.collectionAfter=result.at(-1).key
+ return result
+}

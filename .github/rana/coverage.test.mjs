@@ -1,0 +1,78 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {coveragePlan,mainPart,paidRelease,pick,rememberFailures} from './coverage.mjs'
+import {varietyKey} from './feeds.mjs'
+import {discover,takeCandidates} from './discovery.mjs'
+import {resultNew} from './run.mjs'
+import {collectionHoles} from './movie-backfill.mjs'
+import {charts,plan} from './rules.mjs'
+const now=Date.parse('2026-12-20T14:00:00Z')
+const state=()=>({catalog:{board:Object.fromEntries(charts.map(t=>[t,[]])),films:[]},items:{},timings:{},queue:[],retry:{}})
+const show={title:'周末喜剧',kind:'综艺',year:'2026',subjectId:'1111111',genres:'喜剧,真人秀'}
+const part=(key,title='第'+key+'期')=>({key,title,url:'https://bfikuncdn.com/demo/'+key+'/index.m3u8'})
+const x={id:show.subjectId,title:show.title,year:show.year,rate:'8.1',tv:true}
+const good={ok:true,width:1920,height:1080,duration:3500,ms:330,adSignals:0}
+const stats=()=>({feedErrors:0,episodes:0,added:0,newLines:0,upgraded:0})
+test('date and segment keys distinguish split and bonus releases',()=>{
+ assert.equal(varietyKey('第20261219期上'),'20261219上')
+ assert.equal(varietyKey('第20261219期下'),'20261219下')
+ assert.equal(varietyKey('第20261219期第10期（四）'),'20261219-4')
+ assert.equal(varietyKey('20261219-02'),'20261219-2')
+ assert.equal(varietyKey('第20261219期花絮'),'')
+ for(const ep of [part('20261225'),part('20260230'),part('1','第1期付费'),part('2','第2期纯享')])assert(!mainPart(show,ep,now))
+ assert(paidRelease({...show,alias:'会员专享'}))
+})
+test('a comedy search can discover a new subject with mixed extras; validation survives cache replay',async()=>{
+ const s=state(),m=stats()
+ const row={...show,episodes:[part('20261211'),part('20261218'),part('9','花絮预告'),part('10','第10期加更')]}
+ const deps={wait:async()=>{},fetcher:async(p,o)=>o.comedy&&o.query==='喜剧'&&p.line===8?[row]:[],lookupSubject:async()=>x}
+ await discover(s,plan('fill'),m,now,deps)
+ assert.deepEqual(takeCandidates(s,10).map(q=>q.ep.key),['20261218','20261211'])
+ const [q]=s.queue
+ assert.equal(q.group,'comedy')
+ for(const t of [{q,r:{ok:false}},{q,r:{...good,duration:260}},{q:{...q,x:{...x,rate:'4.9'}},r:good},{q:{...q,row:{...q.row,title:'付费版'}},r:good}])resultNew(s,[t],m,now)
+ assert.equal(s.catalog.films.length,0)
+ resultNew(s,[{q,r:good}],m,now)
+ assert.equal(s.catalog.films[0].episodeCount,1)
+ rememberFailures(s,[{q:s.queue[1],r:{ok:false}}],now)
+ await discover(s,plan('fill'),m,now+60000,deps)
+ assert.equal(s.queue.length,0)
+ await discover(s,plan('fill'),m,now+86401000,deps)
+ assert.equal(s.queue[0].ep.key,'20261211')
+})
+test('series rotation covers the tail and detects interior gaps independently',()=>{
+ const s=state()
+ for(let n=0;n<16;n++){
+  const id='id'+n
+  s.catalog.films.push({id,doubanId:String(120000+n),title:'故事'+n,year:'2014',kind:'剧集',episodeCount:2})
+  s.items[id]=[1,n===10?3:2].map(n=>({...part(String(n)),lines:[{state:'ok',url:'test'}]}))
+ }
+ const a=coveragePlan(s,now)
+ assert.deepEqual(a.follow.map(f=>f.id),['id10'])
+ const all=[...a.all,...coveragePlan(s,now).all,...coveragePlan(s,now).all]
+ assert.equal(new Set(all.map(f=>f.id)).size,16)
+})
+test('fresh gaps, movies, seasons and comedy are tested ahead of redundant mirrors',()=>{
+ const q=(id,key,group)=>({x:{id},ep:{key},group})
+ const list=[...Array.from({length:25},(_,i)=>q('f'+i,1,'general')),q('a',1,'missing'),q('a',1,'missing'),q('a',2,'missing'),q('b',1,'movie'),q('c',1,'season'),q('d',1,'comedy')]
+ assert.equal(new Set(pick(list,5).map(q=>q.group)).size,5)
+ assert.deepEqual(pick(list,30).filter(q=>q.x.id==='a').map(q=>q.ep.key),[1,2])
+})
+test('a missing middle movie gets a separate slot even when the last installment plays',()=>{
+ const s=state()
+ for(const [id,title,year] of [['1291841','教父','1972'],['1294240','教父3','1990']]){
+  s.catalog.films.push({id,title,kind:'电影',year,doubanId:id,episodeCount:1,verified:1})
+  s.items[id]=[{...part('1','正片'),lines:[{state:'ok'}]}]
+ }
+ assert.equal(collectionHoles(s,now)[0].name,'教父')
+})
+test('a combined opening pair stays one playable item and does not create two duplicates',()=>{
+ const s=state(),m=stats()
+ const q={x,row:{...show,kind:'剧集'},num:8,ep:part('1-2','第01-02集')}
+ resultNew(s,[{q,r:good}],m,now)
+ assert.equal(s.catalog.films.length,0)
+ resultNew(s,[{q,r:{...good,duration:5100}}],m,now)
+ resultNew(s,[{q:{...q,ep:part('1','第01集')},r:good}],m,now)
+ assert.equal(s.catalog.films[0].episodeCount,1)
+ assert.equal(s.items[s.catalog.films[0].id][0].key,'1-2')
+})

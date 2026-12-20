@@ -1,0 +1,98 @@
+import {episodeEligible,onHold,premiereDate,digest} from './rules.mjs'
+import {excluded} from './selection.mjs'
+
+const paid=/(?:付费|收费|付費|收費|付钱|购买|会员专享|会员版|会员抢先|會員|付费点播|点映|超前点播|试看|試看|VIP|VVIP|SVIP|paywall|premium)/i
+const extra=/预告|回顾|花絮|纯享|加更|加码|抢先|超前|番外|特辑|陪看|陪你看|集锦|彩蛋|衍生|先导|幕后|精编|高光|先行|正片片段|专访|未播|体验版|预热|特别企划|第.{1,5}季合集/
+export const paidRelease=r=>paid.test([r.title,r.alias,r.genres].join(' '))
+export const comedy=r=>r.kind==='综艺'&&/喜剧|脱口秀|单口|喜人奇妙夜|笑有新生|相声|爆笑|哈哈哈哈哈|现在就出发|喜综/.test([r.title,r.genres].join(' '))
+export const recent=(r,now)=>Number(r.year)>=new Date(now).getUTCFullYear()-1&&Number(r.year)<=new Date(now).getUTCFullYear()
+// Keep main performances distinct from bonuses and split editions on the same day.
+export function mainPart(r,e,now){
+ if(paid.test(e.title)||!episodeEligible(r,e))return false
+ if(r.kind==='剧集'&&/特别篇|先行|加更|彩蛋|合集|幕后|精编/.test(e.title))return false
+ if(r.kind!=='综艺')return true
+ if(extra.test(e.title))return false
+ const day=e.key.match(/^(20\d\d)(\d\d)(\d\d)/)
+ if(day){
+  const date=premiereDate(day.slice(1).join('-'))
+  if(!date||Date.parse(date)>now+28800000)return false
+ }
+ return /^\d{1,8}(?:上|中|下|-[1-9])?$/.test(e.key)&&
+   /^(?:第?\d{1,8}(?:期|集)?(?:第\d+期)?(?:[上中下]|[（(][一二三四五六七八九1-9][)）]|-0?[1-9])?|第?[一二三四五六七八九十]+期[上中下]?|EP?\d+|正片)$/i.test(e.title.normalize('NFKC').replace(/\s/g,''))
+}
+export const playable=e=>e?.lines.some(l=>l.state==='ok'&&!onHold(l.url))
+export function rotateById(state,key,list,n){
+ const sorted=[...list].sort((a,b)=>a.id.localeCompare(b.id))
+ const start=Math.max(0,sorted.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
+ const result=sorted.slice(start).concat(sorted.slice(0,start)).slice(0,n)
+ if(result.length)state[key]=result.at(-1).id
+ return result
+}
+export function coveragePlan(state,now,large=false){
+ const list=state.catalog.films.filter(f=>!f.credit&&f.doubanId&&f.year&&!excluded(f)&&!paidRelease(f))
+ const series=list.filter(f=>f.kind==='剧集'||f.episodeCount>1&&['动漫','纪录片','综艺'].includes(f.kind))
+ const hot=list.filter(f=>comedy(f)&&recent(f,now))
+ const holes=series.filter(f=>{
+  const nums=state.items[f.id].flatMap(e=>e.key==='1-2'?['1','2']:[e.key]).filter(k=>/^[1-9]\d{0,2}$/.test(k)).map(Number)
+  return f.kind==='剧集'&&nums.length&&Math.max(...nums)>nums.length
+ })
+ const gaps=series.filter(f=>{
+  const eps=state.items[f.id]
+  return state.unfinished?.[f.doubanId]>now||eps.some(e=>mainPart(f,e,now)&&!playable(e))
+ })
+ const keywords=['喜剧','脱口秀','喜人奇妙夜','单口','笑有新生','相声','现在就出发','哈哈哈哈哈']
+ const offset=state.comedyOffset||0,n=large?keywords.length:3
+ state.comedyOffset=(offset+n)%keywords.length
+ const shows=rotateById(state,'varietyAfter',hot,large?10:4)
+ const follow=[...rotateById(state,'holeAfter',holes,large?5:2),...rotateById(state,'incompleteAfter',gaps,large?10:4)]
+ // Recheck even apparently complete seasons. Missing tail episodes leave no holes.
+ const all=rotateById(state,'seriesAfter',series,large?12:6)
+ return {keywords:keywords.concat(keywords).slice(offset,offset+n),shows,follow,all,gaps:new Set([...gaps,...holes]).size}
+}
+export const queryFor=f=>f.title.replace(/\s+第([一二三四五六七八九十\d]+)季$/,'第$1季').trim()
+export function candidateGroup(q){
+ return q.group||'general'
+}
+// Reserve a share for each kind of missing release. A dozen mirrors of episode 1
+// must not crowd episodes 2–12 out of either the draft or the playback checks.
+export function pick(queue,limit){
+ const ordered=[],chosen=new Set(),parts=new Set(),counts=new Map()
+ const add=(q,round,unique)=>{
+  if(ordered.length>=limit||chosen.has(q))return
+  const k=q.x.id+'|'+q.ep.key
+  if(unique&&parts.has(k)||(counts.get(q.x.id)||0)>=round)return
+  ordered.push(q);chosen.add(q);parts.add(k);counts.set(q.x.id,(counts.get(q.x.id)||0)+1)
+ }
+ const lanes=['comedy','season','movie','missing','general']
+ const bins=lanes.map(g=>queue.filter(q=>candidateGroup(q)===g))
+ for(const unique of [true,false]){
+  for(let n=1;n<=(unique?8:10)&&ordered.length<limit;n++){
+   const pending=bins.map(b=>b.filter(q=>!chosen.has(q)&&(!unique||!parts.has(q.x.id+'|'+q.ep.key))&&(counts.get(q.x.id)||0)<n))
+   while(ordered.length<limit&&pending.some(b=>b.length)){
+    for(const b of pending)while(b.length){
+     const before=ordered.length
+     add(b.shift(),n,unique)
+     if(before!==ordered.length)break
+    }
+   }
+  }
+ }
+ return ordered
+}
+export function rememberFailures(state,results,now){
+ const cutoff=now-24*3600000
+ const failed=Object.entries(state.failedParts||{}).filter(([,at])=>at>cutoff)
+ for(const {q,r} of results)if(!r?.ok)failed.push([digest(q.ep.url),now])
+ state.failedParts=Object.fromEntries(failed.slice(-1500))
+}
+
+const partOrder={上:'1',中:'2',下:'3'}
+const ordinal=key=>key.replace(/([上中下])$/,(_,part)=>'-'+partOrder[part])
+export function compareParts(a,b){
+ return ordinal(a.key).localeCompare(ordinal(b.key),'zh-Hans',{numeric:true})
+}
+export function orderParts(film,eps,now){
+ eps.sort((a,b)=>film.kind==='综艺'
+   ? Number(mainPart(film,a,now))-Number(mainPart(film,b,now))||compareParts(a,b)
+   :compareParts(a,b))
+}
