@@ -7,11 +7,16 @@ export const paidRelease=r=>paid.test([r.title,r.alias,r.genres].join(' '))
 export const comedy=r=>r.kind==='综艺'&&/喜剧|脱口秀|单口|喜人奇妙夜|笑有新生|相声|爆笑|哈哈哈哈哈|现在就出发|喜综/.test([r.title,r.genres].join(' '))
 export const recent=(r,now)=>Number(r.year)>=new Date(now).getUTCFullYear()-1&&Number(r.year)<=new Date(now).getUTCFullYear()
 // Keep main performances distinct from bonuses and split editions on the same day.
+export const datedPart=e=>/^20\d{6}/.test(e.key)
+export function sameNumbering(eps,ep){
+ const addressable=eps.filter(e=>/^\d/.test(e.key))
+ return !addressable.length||addressable.some(e=>datedPart(e)===datedPart(ep))
+}
 export function mainPart(r,e,now){
  if(paid.test(e.title)||!episodeEligible(r,e))return false
  if(r.kind==='剧集'&&/特别篇|先行|加更|彩蛋|合集|幕后|精编/.test(e.title))return false
  if(r.kind!=='综艺')return true
- if(extra.test(e.title))return false
+ if(extra.test(e.title)||/特别篇|加更版|纯享版|精编版|花絮|衍生版/.test(r.title))return false
  const day=e.key.match(/^(20\d\d)(\d\d)(\d\d)/)
  if(day){
   const date=premiereDate(day.slice(1).join('-'))

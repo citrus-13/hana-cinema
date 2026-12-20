@@ -1,4 +1,4 @@
-import {orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -121,6 +121,7 @@ export function resultExisting(state,tests,metrics,now){
     state.timings[k]>0&&state.timings[k]<420||
     state.items[film.id].some(item=>item.key!==ep.key&&item.lines.some(alt=>alt.provider===l.provider&&alt.state==='ok')))
   if(!episodeEligible(film,ep)||paidRelease(film)||!mainPart(film,ep,now))continue
+  if(film.kind==='综艺'&&r?.ok&&r.duration<900&&l.state!=='ok'){l.checkedAt=now;continue}
   const accepted=fixed
    ?checkPlayback(r,'短集',fixed)&&Math.abs(r.duration-fixed)<=3
    :checkPlayback(r,knownShort?'短片':shortSeries?'短集':film.kind,state.timings[k]||knownShort)
@@ -166,7 +167,7 @@ export function resultNew(state,tests,metrics,now){
   if(f&&!episodeEligible(f,ep))continue
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
-  if(row.kind==='综艺'&&r?.duration<900)continue
+  if(row.kind==='综艺'&&(r?.duration<900||f&&!sameNumbering(state.items[f.id],ep)))continue
   if(row.kind==='剧集'&&ep.key==='1-2'){
    if(!/^第0?1[-+至]0?2集$/.test(ep.title)||r?.duration<3600||f&&state.items[f.id].some(e=>['1','2'].includes(e.key)))continue
   }else if(f&&row.kind==='剧集'&&['1','2'].includes(ep.key)&&state.items[f.id].some(e=>e.key==='1-2'))continue
@@ -185,6 +186,7 @@ export function resultNew(state,tests,metrics,now){
    if(!x.tv&&es.length)continue
    entry={key:ep.key,title:x.tv?ep.title:'正片',lines:[]}
    es.push(entry);metrics.episodes++
+   if(x.tv)metrics.newParts=(metrics.newParts||0)+1
    orderParts(f,es,now)
    f.updated=now
   }
@@ -246,7 +248,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','喜剧综艺跟进 '+(stats.varietyTracked||0)+' 部，测试 '+stats.comedyTests+' 条，新增 '+(stats.comedyLines||0)+' 条。逐集轮查 '+(stats.partsScanned||0)+' 部，新增集或期 '+stats.episodes+' 条。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','喜剧综艺跟进 '+(stats.varietyTracked||0)+' 部，测试 '+stats.comedyTests+' 条，新增 '+(stats.comedyLines||0)+' 条。逐集轮查 '+(stats.partsScanned||0)+' 部，新增集或期 '+(stats.newParts||0)+' 条。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
  return stats
 }

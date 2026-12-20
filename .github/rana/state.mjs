@@ -100,19 +100,38 @@ export function validate(state,base){
  assert(!/\/Users\/|(?:127\.0\.0\.1|localhost):[0-9]+|Bearer [A-Za-z0-9]|X-Amz-Signature|\.sqlite|gh[pousr]_[A-Za-z0-9]{20}/i.test(body),'nonpublic data')
  return true
 }
+// A manual catalog release invalidates the draft data. Carry only the
+// bounded search cursors forward so large catalogs do not restart at A.
+export function searchCursors(state){
+ const out={}
+ for(const key of ['movieAfter','seasonAfter','collectionAfter','episodeAfter','topicAfter','varietyAfter','holeAfter','incompleteAfter','seriesAfter']){
+  const value=state?.[key]
+  if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
+ }
+ if(Number.isInteger(state?.comedyOffset)&&state.comedyOffset>=0&&state.comedyOffset<8)out.comedyOffset=state.comedyOffset
+ for(const field of ['seasonNumbers','movieNumbers']){
+  const values=Object.entries(state?.[field]||{}).filter(([k,n])=>/^[\p{L}\p{N}]+\|[\p{L}\p{N}]+$/u.test(k)&&k.length<=128&&Number.isInteger(n)&&n>=1&&n<100)
+  if(values.length)out[field]=Object.fromEntries(values.slice(-3000))
+ }
+ return out
+}
 export function restore(root,cache){
  const base=readBase(root)
+ let cursors={}
  const file=join(cache,'snapshot.json')
  if(existsSync(file)){
   try{
    const saved=read(file)
-   if(saved.version===3&&saved.base===fingerprint(base)&&Date.now()-saved.savedAt<3*86400000){
-    validate(saved.state,base)
-    return {base,state:saved.state,warm:true}
+   if(saved.version===3&&saved.savedAt<=Date.now()&&Date.now()-saved.savedAt<3*86400000){
+    if(saved.base!==fingerprint(base))cursors=searchCursors(saved.state)
+    else {
+     validate(saved.state,base)
+     return {base,state:saved.state,warm:true}
+    }
    }
   }catch{console.log('Ignoring incompatible staging data')}
  }
- return {base,state:{...structuredClone(base),misses:{},timings:{},queue:[],retry:{}},warm:false}
+ return {base,state:{...structuredClone(base),...cursors,misses:{},timings:{},queue:[],retry:{}},warm:false}
 }
 export function quietSelection({catalog,items},wide=false){
  return catalog.films.filter(f=>{

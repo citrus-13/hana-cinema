@@ -9,7 +9,7 @@ import {charts,plan} from './rules.mjs'
 const now=Date.parse('2026-12-20T14:00:00Z')
 const state=()=>({catalog:{board:Object.fromEntries(charts.map(t=>[t,[]])),films:[]},items:{},timings:{},queue:[],retry:{}})
 const show={title:'周末喜剧',kind:'综艺',year:'2026',subjectId:'1111111',genres:'喜剧,真人秀'}
-const part=(key,title='第'+key+'期')=>({key,title,url:'https://bfikuncdn.com/demo/'+key+'/index.m3u8'})
+const part=(key,title='第'+key.replace(/[上中下]$/,'')+'期'+(key.match(/[上中下]$/)?.[0]||''))=>({key,title,url:'https://bfikuncdn.com/demo/'+key.replace('上','A').replace('中','B').replace('下','C')+'/index.m3u8'})
 const x={id:show.subjectId,title:show.title,year:show.year,rate:'8.1',tv:true}
 const good={ok:true,width:1920,height:1080,duration:3500,ms:330,adSignals:0}
 const stats=()=>({feedErrors:0,episodes:0,added:0,newLines:0,upgraded:0})
@@ -75,4 +75,23 @@ test('a combined opening pair stays one playable item and does not create two du
  resultNew(s,[{q:{...q,ep:part('1','第01集')},r:good}],m,now)
  assert.equal(s.catalog.films[0].episodeCount,1)
  assert.equal(s.items[s.catalog.films[0].id][0].key,'1-2')
+})
+test('two numbering schemes in one draft cannot duplicate a newly discovered show',()=>{
+ const s=state(),m=stats()
+ const q={x,row:show,num:8,ep:part('12下')}
+ const next=part('20261219下')
+ resultNew(s,[{q,r:good},{q:{...q,ep:next},r:good}],m,now)
+ assert.equal(s.catalog.films[0].episodeCount,1)
+ assert.equal(m.newParts,1)
+})
+test('chronological main releases sort after legacy extras and keep upper, middle and lower order',async()=>{
+ const {orderParts}=await import('./coverage.mjs')
+ const eps=[part('20261219下'),part('20261219上'),part('20261219中'),part('20261220','花絮')]
+ orderParts(show,eps,now)
+ assert.deepEqual(eps.map(e=>e.key),['20261220','20261219上','20261219中','20261219下'])
+})
+test('a manual release preserves rotation without importing draft results or URLs',async()=>{
+ const {searchCursors}=await import('./state.mjs')
+ const old={seasonAfter:'剧集|第一部',seasonNumbers:{'剧集|第一部':3,invalid:10},movieAfter:'https://example.com',comedyOffset:5,queue:[{}],items:{},timings:{},retry:{},catalog:{}}
+ assert.deepEqual(searchCursors(old),{seasonAfter:old.seasonAfter,seasonNumbers:{'剧集|第一部':3},comedyOffset:5})
 })

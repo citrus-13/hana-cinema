@@ -1,4 +1,4 @@
-import {compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
+import {sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
@@ -132,16 +132,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   if(current&&(excluded(current)||current.kind!==row.kind))return
   const isShow=row.kind==='综艺'
   const hot=isShow&&comedy(row)&&recent(row,now)
-  if(isShow&&existing?.length){
-   // Do not mix an ordinal numbering scheme and a calendar within a show.
-   const dated=existing.some(e=>/^20\d{6}/.test(e.key))
-   if(dated!==row.episodes.some(e=>/^20\d{6}/.test(e.key)))return
-  }
   if(!plan.dry&&x.tv&&!x.localId&&row.episodes.some(e=>!playable(existing?.find(v=>v.key===e.key))))
    state.unfinished[x.id]=now+7*86400000
   const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
   // Only release episodes that actually passed a playback test.
-  const want=order.filter(ep=>mainPart(row,ep,now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000&&!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
+  const want=order.filter(ep=>(!isShow||!existing||sameNumbering(existing,ep))&&mainPart(row,ep,now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000&&!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
     .filter(ep=>{
       const same=existing?.find(z=>z.key===ep.key)
       if(!same)return !x.localId
@@ -190,7 +185,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     const rows=await fetcher(p,{...task,timeoutMs:7500})
     if(rows.length&&task.mode==='latest')requested.add(p.line)
     for(const raw of rows){
-     if(paidRelease(raw)||excluded(raw)||raw.kind==='综艺'&&/特别篇|加更版|纯享版|精编版|花絮|衍生版/.test(raw.title))continue
+     if(paidRelease(raw)||excluded(raw))continue
      const row=['综艺','剧集'].includes(raw.kind)?{...raw,episodes:raw.episodes.filter(e=>mainPart(raw,e,now))}:raw
      if(!acceptable(row,p.line)||task.comedy&&(!comedy(row)||!recent(row,now)))continue
      if(task.movie){
