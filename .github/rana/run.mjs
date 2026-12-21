@@ -1,4 +1,4 @@
-import {sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {coverageIndex,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -104,7 +104,7 @@ export function regular(state,job,now){
  }
  const lastGap=pending.findLast(t=>t.film.kind==='剧集')
  if(lastGap)state.episodeAfter=lastGap.film.id
- if(job.fill)return pending
+ if(job.fill)return [...pending,...retries.slice(0,Math.max(0,40-pending.length))]
  return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
@@ -219,11 +219,23 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const review=regular(state,job,now)
  const pending=takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
- const targets=[...review.map(t=>t.l),...pending.map(q=>({url:q.ep.url,provider:String(q.num)}))]
+ const classify=coverageIndex(state)
+ const targets=[
+  ...review.map(t=>({url:t.l.url,provider:t.l.provider,priority:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
+  ...pending.map(q=>{
+   const {tier,featured}=classify(q)
+   return {url:q.ep.url,provider:String(q.num),priority:tier===0&&featured?-1:tier}
+  }),
+ ]
+ stats.firstSourceTests=targets.filter(t=>t.priority<=0).length
+ stats.featureTests=targets.filter(t=>t.priority===-1).length
+ const schedule=targets.map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
- const results=targets.length?await run(targets.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
- if(results.length!==targets.length)throw Error('Incomplete playback reports')
- stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>x.film).length]]))
+ const reports=schedule.length?await run(schedule.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
+ if(reports.length!==targets.length)throw Error('Incomplete playback reports')
+ const results=[]
+ for(const [j,t] of schedule.entries())results[t.i]=reports[j]
+
  stats.tested=targets.length;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  console.log('Checks',JSON.stringify(stats))
@@ -232,6 +244,8 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  resultExisting(state,review.map((t,i)=>({...t,r:results[i]})),stats,now)
  const tested=pending.map((q,i)=>({q,r:results[review.length+i]}))
  resultNew(state,tested,stats,now)
+ const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
+ stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
  if(!job.dry)rememberFailures(state,tested,now)
  const attempted=new Set(pending.map(q=>q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
@@ -248,7 +262,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','喜剧综艺跟进 '+(stats.varietyTracked||0)+' 部，测试 '+stats.comedyTests+' 条，新增 '+(stats.comedyLines||0)+' 条。逐集轮查 '+(stats.partsScanned||0)+' 部，新增集或期 '+(stats.newParts||0)+' 条。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
+  ['### Rana · '+mode,'本次目录可用 '+stats.feeds+' / '+providers.length+'，榜单更新 '+(stats.updated.join('、')||'未变')+'，沿用上次的榜单 '+(stats.failed.join('、')||'无')+'。','浏览器短测 '+stats.tested+' 条，通过 '+stats.startAndSeek+' 条。新增 '+stats.added+' 部，新增 '+stats.newLines+' 条可播线路，首选升级 '+stats.upgraded+' 次。','优先补缺测试 '+stats.firstSourceTests+' 条，含电影榜缺片 '+stats.featureTests+' 条。热门电影可播 '+stats.chartCounts.movie[1]+' / '+stats.chartCounts.movie[0]+'，最新电影可播 '+stats.chartCounts.fresh[1]+' / '+stats.chartCounts.fresh[0]+'。','喜剧综艺跟进 '+(stats.varietyTracked||0)+' 部，测试 '+stats.comedyTests+' 条，新增 '+(stats.comedyLines||0)+' 条。逐集轮查 '+(stats.partsScanned||0)+' 部，新增集或期 '+(stats.newParts||0)+' 条。','后续季补查：扫描 '+(stats.seasonScanned||0)+' / '+(stats.seasonSeries||0)+' 个系列，核对 '+(stats.seasonLookups||0)+' 个独立季条目，确认同系列 '+(stats.seasonMatched||0)+' 个（不代表已过播放测试）。','电影续集补查共扫描 '+(stats.movieScanned||0)+' / '+(stats.movieSeries||0)+' 个候选系列，核对 '+(stats.movieLookups||0)+' 个条目，确认同系列 '+(stats.movieMatched||0)+' 个，仍需实播通过。','当前 '+stats.films+' 部，至少一条通过实播 '+stats.verified+' 部。',publish?'已准备发布文件。':job.dry?'试跑不修改线上数据。':'结果暂存至下一轮。',''].join('\n'))
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'publish='+publish+'\n')
  return stats
 }

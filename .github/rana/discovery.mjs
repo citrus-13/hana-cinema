@@ -68,7 +68,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  stats.incomplete=focus?.gaps||0
  if(!plan.dry)state.unfinished=Object.fromEntries(Object.entries(state.unfinished||{}).filter(([,until])=>until>now))
  const known=new Map(state.catalog.films.map(f=>[f.id,f]))
- const active=idx.entries.filter(x=>!excluded(x)&&x.year&&(!x.film||!known.get(x.film.id)?.verified))
+ const active=idx.entries.filter(x=>!excluded(x)&&x.year&&(!x.film||!known.get(x.film.id)?.verified||!state.items[x.film.id]?.some(playable)))
  // Search every unfilled chart slot daily. Smaller rotations supplement the six-hour charts.
  const rotate=(arr,n)=>arr.length?arr.slice(n%arr.length).concat(arr.slice(0,n%arr.length)):[]
  const goal=x=>{
@@ -77,6 +77,13 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }
  const lower=idx.entries.filter(x=>goal(x)==='primary')
  const repairs=Object.keys(state.retry||{}).map(id=>idx.byId.get(id)).filter(Boolean)
+ // Search unfilled hot and recent films even between chart refreshes.
+ const byFilmRank=new Map(['movie','fresh'].flatMap(k=>state.catalog.board[k].map(x=>[x.id,x.rank])))
+ const cinema=new Set(state.catalog.board.showing.map(x=>x.id))
+ const films=active.filter(x=>!x.tv&&byFilmRank.has(x.id)).sort((a,b)=>byFilmRank.get(a.id)-byFilmRank.get(b.id))
+ const releases=active.filter(x=>!x.tv&&cinema.has(x.id)&&!byFilmRank.has(x.id)&&!x.title.includes('演唱会'))
+ const hot=plan.dry?[]:[...rotate(films,Math.floor(now/10800000)*12).slice(0,12),...rotate(releases,Math.floor(now/10800000)*4).slice(0,4)]
+ stats.featureSearches=hot.length
  const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
  const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
  const gaps=[...idx.byId.values()].filter(x=>x.film&&!known.get(x.film.id)?.verified)
@@ -98,7 +105,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }).sort((a,b)=>a.id.localeCompare(b.id))
  const follow=rotate(airing,Math.floor(now/10800000)*5).slice(0,plan.daily?10:5)
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
- const desired=plan.dry?[]:distinct([...wanted,...repairs.slice(0,10),...library,...follow,...pending,...upgrades,...better]).slice(0,plan.daily?165:plan.fill?36:55)
+ const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!hot.some(h=>h.id===x.id)).slice(0,(plan.daily?165:plan.fill?50:55)-hot.length)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const queuedOK=q=>!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
    (state.failedParts?.[digest(q.ep.url)]||0)<now-86400000
@@ -174,6 +181,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   let errors=0
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
+  for(const x of hot)jobs.push({mode:'search',query:x.title,target:x})
   for(const query of focus?.keywords||[])jobs.push({mode:'search',query,comedy:true})
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
@@ -294,8 +302,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  stats.feeds=requested.size;stats.newCandidates=collected;stats.gaps=active.length
  // Bound both the private staging data and the amount of media fetched at each check.
  const sorted=[...queue.values()].sort((a,b)=>b.score-a.score||a.at-b.at)
- state.queue=sorted.length<=550?sorted:pick(sorted,550)
+ state.queue=sorted.length<=550?sorted:pick(sorted,550,state)
 }
 export function takeCandidates(state,limit){
- return pick(state.queue,limit)
+ return pick(state.queue,limit,state)
 }

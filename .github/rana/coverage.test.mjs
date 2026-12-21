@@ -95,3 +95,34 @@ test('a manual release preserves rotation without importing draft results or URL
  const old={seasonAfter:'剧集|第一部',seasonNumbers:{'剧集|第一部':3,invalid:10},movieAfter:'https://example.com',comedyOffset:5,queue:[{}],items:{},timings:{},retry:{},catalog:{}}
  assert.deepEqual(searchCursors(old),{seasonAfter:old.seasonAfter,seasonNumbers:{'剧集|第一部':3},comedyOffset:5})
 })
+test('unfilled films and episodes precede backups, which precede upgrades even with a warm queue',()=>{
+ const s=state()
+ const entry=(id,count)=>{const ep={...part('1'),lines:Array.from({length:count},(_,i)=>({state:'ok',url:'example'+i,width:640,height:360,adSignals:3}))}
+  s.catalog.films.push({id,doubanId:id,verified:1});s.items[id]=[ep]}
+ entry('a',2);entry('b',1)
+ const q=(id,key,tv=false)=>({x:{id,tv},ep:part(key),group:'general'})
+ s.catalog.board.fresh=[{id:'d'}]
+ s.queue=[q('a','1'),q('b','1'),q('a','2',true),q('d','1')]
+ const order=()=>takeCandidates(s,4).map(q=>q.x.id+q.ep.key)
+ assert.deepEqual(order(),['d1','a2','b1','a1'])
+ s.items.b[0].lines[0].state='bad'
+ assert.equal(takeCandidates(s,2)[1].x.id,'b')
+})
+test('unfilled movie and new release charts are searched between scheduled chart refreshes',async()=>{
+ const s=state(),log=[],m=stats()
+ s.catalog.board.movie=[{...x,tv:false}]
+ s.catalog.board.fresh=[{...x,tv:false},{...x,id:'888888',title:'新电影'}]
+ await discover(s,plan('discover'),m,now,{fetcher:async(p,o)=>{if(p.line===8&&o.mode==='search')log.push(o.query);return []},wait:async()=>{}})
+ assert.deepEqual(log.slice(0,2),[x.title,'新电影'])
+ assert.equal(log.filter(t=>t===x.title).length,1)
+ assert.equal(plan('fill').charts,true)
+})
+test('standard definition with insertions is accepted before a high resolution alternative',()=>{
+ const s=state(),m=stats()
+ const q={x,row:show,num:8,ep:part('12')}
+ resultNew(s,[{q,r:{...good,width:640,height:360,adSignals:2}}],m,now)
+ const id=s.catalog.films[0].id
+ assert.equal(s.items[id][0].lines[0].width,640)
+ resultNew(s,[{q:{...q,num:22,ep:{...q.ep,url:'https://hn.bfvvs.com/play/best/index.m3u8'}},r:{...good,width:3840,height:2160}}],m,now)
+ assert.deepEqual(s.items[id][0].lines.map(l=>l.width),[3840,640])
+})

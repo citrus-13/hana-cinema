@@ -126,6 +126,11 @@ export function makeFilm(row,x,at){
 export function attach(catalog){
  const byId=new Map(), byFilm=new Map()
  for(const f of catalog.films){
+  // The legacy Korean release includes its year in the display title.
+  // This mapping was checked against the director and five cast credits.
+  if(f.id==='3ba71cbbf41fd5d1c261'&&!f.doubanId&&f.kind==='电影'&&f.title==='终极面试2026'&&
+     f.year==='2026'&&f.director==='金郑勋'&&['赵怡贤','金载原','申承浩','姜有皙','郭东延'].every(a=>f.actors?.includes(a))&&
+     !catalog.films.some(other=>other.doubanId==='37395892'))f.doubanId='37395892'
   byFilm.set(f.id,f)
   if(!f.doubanId)continue
   if(!byId.has(f.doubanId)||byId.get(f.doubanId).verified<f.verified)byId.set(f.doubanId,f)
@@ -144,7 +149,7 @@ export function attach(catalog){
 export function plan(mode,now=Date.now()){
  const day=new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Paris',weekday:'short'}).format(now)
  if(!['check','discover','charts','daily','publish','bootstrap','fill'].includes(mode))throw Error('unknown mode')
- return {discover:true,fill:mode==='fill',charts:!['discover','fill'].includes(mode),daily:['daily','bootstrap'].includes(mode),
+ return {discover:true,fill:mode==='fill',charts:mode!=='discover',daily:['daily','bootstrap'].includes(mode),
   weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap','fill'].includes(mode),dry:mode==='check'}
 }
 

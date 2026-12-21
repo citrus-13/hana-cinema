@@ -60,7 +60,7 @@ export function candidateGroup(q){
 }
 // Reserve a share for each kind of missing release. A dozen mirrors of episode 1
 // must not crowd episodes 2–12 out of either the draft or the playback checks.
-export function pick(queue,limit){
+function roundRobin(queue,limit){
  const ordered=[],chosen=new Set(),parts=new Set(),counts=new Map()
  const add=(q,round,unique)=>{
   if(ordered.length>=limit||chosen.has(q))return
@@ -68,7 +68,7 @@ export function pick(queue,limit){
   if(unique&&parts.has(k)||(counts.get(q.x.id)||0)>=round)return
   ordered.push(q);chosen.add(q);parts.add(k);counts.set(q.x.id,(counts.get(q.x.id)||0)+1)
  }
- const lanes=['comedy','season','movie','missing','general']
+ const lanes=['premiere','comedy','season','movie','missing','general']
  const bins=lanes.map(g=>queue.filter(q=>candidateGroup(q)===g))
  for(const unique of [true,false]){
   for(let n=1;n<=(unique?8:10)&&ordered.length<limit;n++){
@@ -100,4 +100,41 @@ export function orderParts(film,eps,now){
  eps.sort((a,b)=>film.kind==='综艺'
    ? Number(mainPart(film,a,now))-Number(mainPart(film,b,now))||compareParts(a,b)
    :compareParts(a,b))
+}
+
+// A warmed draft can contain yesterday's gaps. Reclassify every candidate
+// from the current episode lines before both trimming and probing the draft.
+export function coverageIndex(state){
+ const films=new Map()
+ for(const f of state.catalog.films){
+  films.set('local-'+f.id,f)
+  if(f.doubanId&&(!films.has(f.doubanId)||films.get(f.doubanId).verified<f.verified))films.set(f.doubanId,f)
+ }
+ const charts=state.catalog.board
+ const featured=new Set(['movie','fresh','showing'].flatMap(k=>charts[k].map(x=>x.id)))
+ return q=>{
+  const film=films.get(q.x.id)
+  const episodes=film&&state.items[film.id]
+  const part=episodes?.find(e=>e.key===q.ep.key)||(!q.x.tv&&episodes?.length===1?episodes[0]:null)
+  const count=part?.lines.filter(l=>l.state==='ok'&&!onHold(l.url)).length||0
+  return {tier:Math.min(count,2),featured:!q.x.tv&&featured.has(q.x.id)}
+ }
+}
+export function pick(queue,limit,state){
+ if(!state)return roundRobin(queue,limit)
+ const classify=coverageIndex(state)
+ const pools=[[],[],[]]
+ const original=new Map()
+ for(const q of queue){
+  const {tier,featured}=classify(q)
+  const candidate=featured?{...q,group:'premiere'}:q
+  original.set(candidate,q)
+  pools[tier].push(candidate)
+ }
+ const picked=[]
+ for(const pool of pools){
+  if(picked.length>=limit)break
+  picked.push(...roundRobin(pool,limit-picked.length).map(q=>original.get(q)))
+ }
+ return picked
 }
