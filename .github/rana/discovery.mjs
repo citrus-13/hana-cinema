@@ -1,3 +1,4 @@
+import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
 import {sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
@@ -110,7 +111,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const since=now-Date.parse(premiereDate(f?.premiere))
   return !x.localId&&f?.kind==='剧集'&&since>=0&&since<=90*86400000
  }).sort((a,b)=>a.id.localeCompare(b.id))
- const follow=rotate(airing,Math.floor(now/10800000)*5).slice(0,plan.daily?10:5)
+ const airingWindow=seriesWindow(state,'airingAfter',airing,plan.daily?10:5,x=>known.get(x.film.id),x=>x.id,cycle*5)
+ const follow=airingWindow.selected
+ if(!plan.dry)Object.assign(state,airingWindow.positions)
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
  const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
@@ -264,8 +267,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   }
  }
  for(const {row,p,x} of seasonKnown)consider(row,p,x)
- if(!plan.dry&&seasonScan.selected.length)state.seasonAfter=seasonScan.selected.at(-1).key
- const orderedSeason=planSeasons(seasonCandidates,state.seasonNumbers)
+ if(!plan.dry)Object.assign(state,seasonScan.positions)
+ stats.overseasSeriesScanned=seasonScan.selected.filter(t=>overseas(t.first)).length
+ const orderedSeason=dramaOrder(planSeasons(seasonCandidates,state.seasonNumbers),rows=>rows[0].family.first)
  let seasonLookups=0,seasonMatched=0
  for(const rows of orderedSeason.slice(0,plan.dry?1:plan.daily||plan.fill?10:7)){
   const {row,family,number}=rows[0]

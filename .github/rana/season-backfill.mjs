@@ -1,3 +1,4 @@
+import {seriesWindow} from './series-priority.mjs'
 import {norm,episodeEligible,premiereDate} from './rules.mjs'
 
 const supported=new Set(['剧集','动漫','纪录片','综艺'])
@@ -55,9 +56,8 @@ export function seasonsToScan(state,now,limit=5){
  }
  eligible.sort((a,b)=>a.key.localeCompare(b.key))
  // Resume after the last series even if a scheduled run was delayed or the batch size changed.
- const next=state.seasonAfter?eligible.findIndex(f=>f.key.localeCompare(state.seasonAfter)>0):-1
- const offset=state.seasonAfter?Math.max(next,0):(Math.floor(now/10800000)*limit)%Math.max(1,eligible.length)
- return {eligible:eligible.length, selected:eligible.slice(offset).concat(eligible.slice(0,offset)).slice(0,limit)}
+ const window=seriesWindow(state,'seasonAfter',eligible,limit,t=>t.first,t=>t.key,Math.floor(now/10800000)*limit)
+ return {eligible:eligible.length,...window}
 }
 export function seasonRow(seed,row,now){
  const s=identifySeason(row.title),y=yearOf(row)

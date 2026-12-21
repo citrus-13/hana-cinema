@@ -1,3 +1,4 @@
+import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
 import {coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
@@ -88,8 +89,6 @@ export function regular(state,job,now){
  const pick=(list,n)=>list.filter(t=>t.age>=20*3600000).slice(0,n)
  // Share the existing recheck budget across titles. Keep the cursor in the private draft.
  gaps.sort((a,b)=>a[0].film.id.localeCompare(b[0].film.id))
- const start=gaps.findIndex(g=>g[0].film.id.localeCompare(state.episodeAfter||'')>0)
- const rotated=start>0?gaps.slice(start).concat(gaps.slice(0,start)):gaps
  variety.sort((a,b)=>b.film.year.localeCompare(a.film.year)||b.ep.key.localeCompare(a.ep.key,'zh-Hans',{numeric:true}))
  const pending=[]
  const counts=new Map()
@@ -100,12 +99,13 @@ export function regular(state,job,now){
   pending.push(t)
   if(pending.length>=(job.fill?24:6))break
  }
- for(let i=0;i<4&&pending.length<(job.fill?40:24);i++)for(const g of rotated){
+ const slots=(job.fill?40:24)-pending.length
+ const {selected,positions}=seriesWindow(state,'episodeAfter',gaps,slots,g=>g[0].film,g=>g[0].film.id)
+ Object.assign(state,positions)
+ for(let i=0;i<4&&pending.length<(job.fill?40:24);i++)for(const g of selected){
   if(g[i])pending.push(g[i])
   if(pending.length===(job.fill?40:24))break
  }
- const lastGap=pending.findLast(t=>t.film.kind==='剧集')
- if(lastGap)state.episodeAfter=lastGap.film.id
  const recheck=primary.filter(t=>state.catalog.cinema?.retry?.[t.film.id]&&t.age>=2*3600000).slice(0,8)
  for(const t of recheck)primary.splice(primary.indexOf(t),1)
  if(job.fill)return [...recheck,...pending,...retries.slice(0,Math.max(0,40-pending.length))]
@@ -235,6 +235,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const follow=job.dry?[]:continuations(state,pending,job.fill?24:12,now)
  stats.continuationTests=follow.length
  pending.push(...follow)
+ stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
  const targets=[

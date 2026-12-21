@@ -104,7 +104,8 @@ export function validate(state,base){
 // bounded search cursors forward so large catalogs do not restart at A.
 export function searchCursors(state){
  const out={}
- for(const key of ['movieAfter','seasonAfter','collectionAfter','episodeAfter','topicAfter','varietyAfter','holeAfter','incompleteAfter','seriesAfter']){
+ const rotation=['seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter']
+ for(const key of ['movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
  }

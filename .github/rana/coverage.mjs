@@ -1,3 +1,4 @@
+import {seriesWindow,dramaOrder} from './series-priority.mjs'
 import {episodeEligible,onHold,premiereDate,digest} from './rules.mjs'
 import {excluded} from './selection.mjs'
 
@@ -28,10 +29,9 @@ export function mainPart(r,e,now){
 export const playable=e=>e?.lines.some(l=>l.state==='ok'&&!onHold(l.url))
 export function rotateById(state,key,list,n){
  const sorted=[...list].sort((a,b)=>a.id.localeCompare(b.id))
- const start=Math.max(0,sorted.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
- const result=sorted.slice(start).concat(sorted.slice(0,start)).slice(0,n)
- if(result.length)state[key]=result.at(-1).id
- return result
+ const {selected,positions}=seriesWindow(state,key,sorted,n,f=>f,f=>f.id)
+ Object.assign(state,positions)
+ return selected
 }
 export function coveragePlan(state,now,large=false){
  const list=state.catalog.films.filter(f=>!f.credit&&f.doubanId&&f.year&&!excluded(f)&&!paidRelease(f))
@@ -69,7 +69,7 @@ function roundRobin(queue,limit){
   ordered.push(q);chosen.add(q);parts.add(k);counts.set(q.x.id,(counts.get(q.x.id)||0)+1)
  }
  const lanes=['premiere','comedy','season','movie','missing','general']
- const bins=lanes.map(g=>queue.filter(q=>candidateGroup(q)===g))
+ const bins=lanes.map(g=>dramaOrder(queue.filter(q=>candidateGroup(q)===g),q=>q.row))
  for(const unique of [true,false]){
   for(let n=1;n<=(unique?8:10)&&ordered.length<limit;n++){
    const pending=bins.map(b=>b.filter(q=>!chosen.has(q)&&(!unique||!parts.has(q.x.id+'|'+q.ep.key))&&(counts.get(q.x.id)||0)<n))
@@ -154,6 +154,7 @@ export function continuations(state,chosen,limit,now){
   if(!group||group.has(q.ep.key)||used.has(q.x.id+'|'+q.ep.key)||!eligible(q))continue
   group.set(q.ep.key,q)
  }
- return [...groups.values()].sort((a,b)=>a.size-b.size)
-   .flatMap(group=>[...group.values()].sort((a,b)=>compareParts(a.ep,b.ep))).slice(0,limit)
+ const ordered=[...groups.values()].sort((a,b)=>a.size-b.size)
+   .flatMap(group=>[...group.values()].sort((a,b)=>compareParts(a.ep,b.ep)))
+ return dramaOrder(ordered,q=>q.row).slice(0,limit)
 }
