@@ -1,3 +1,4 @@
+import {backlog,missingRow,rememberCount} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
 import {sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
@@ -35,6 +36,7 @@ export async function subject(row,alternatives=[]){
  const entry={id:row.subjectId,title:safeLabel(doc.title,90),year:String(doc.year||''),tv,
     rate:v>0&&v<=10?v.toFixed(1):'',cover:poster(doc.pic?.normal||doc.cover?.url)}
  if(row.kind==='剧集'){
+  if(Number.isInteger(doc.episodes_count))entry.total=doc.episodes_count
   const dates=(Array.isArray(doc.pubdate)?doc.pubdate:[]).map(s=>premiereDate(String(s).slice(0,10))).filter(Boolean).sort()
   if(dates.length)entry.premiere=dates[0]
  }
@@ -63,6 +65,9 @@ export function lookup(catalog){
 }
 export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSubject=subject,wait=delay}={}){
  const idx=lookup(state.catalog)
+ const targets=plan.dry?null:backlog(state,now,plan.daily||plan.fill)
+ if(targets)Object.assign(stats,{pendingTV:targets.pendingTV,pendingMovies:targets.pendingMovies,backlogScanned:targets.selected})
+ stats.sources={}
  const focus=plan.dry?null:coveragePlan(state,now,plan.daily||plan.fill)
  const tracked=focus?[...focus.shows,...focus.follow,...focus.all]:[]
  stats.varietyTracked=focus?.shows.length||0
@@ -117,7 +122,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
  const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
- const queuedOK=q=>!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
+ const withinTotal=(x,ep)=>{
+  const total=state.episodeTotals?.[x.id]||x.total
+  return !x.tv||!total||!/^\d+$/.test(ep.key)||Number(ep.key)<=total
+ }
+ const queuedOK=q=>withinTotal(q.x,q.ep)&&!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
    (state.failedParts?.[digest(q.ep.url)]||0)<now-86400000
  const queue=new Map((state.queue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
@@ -131,7 +140,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const seasonKnown=[]
 
  let collected=0
- function consider(row,p,x,lane){
+ function consider(row,p,x,lane,fromBacklog=false){
   if(!x||excluded(x)||excluded(row)||!acceptable(row,p.line))return
   const track=tracks[x.id]
   if(track&&(excluded(track)||(!x.film&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))return
@@ -161,6 +170,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   // Only release episodes that actually passed a playback test.
   const want=order.filter(ep=>(!isShow||!existing||sameNumbering(existing,ep))&&mainPart(row,ep,now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000&&!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
     .filter(ep=>{
+      if(!withinTotal(x,ep))return false
       const same=existing?.find(z=>z.key===ep.key)
       if(!same)return !x.localId
       return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id]&&!state.catalog.cinema?.retry?.[x.film?.id])
@@ -186,7 +196,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const matchedSeries=x.tv&&!x.localId&&row.kind==='剧集'&&row.subjectId===x.id&&row.year===x.year
   const cap=matchedSeries?(plan.fill?24:12):x.localId||!x.tv?1:plan.fill?12:4
   for(const ep of want.slice(0,cap)){
-   const score=(hot&&newPart(ep)?20:0)+(priority(ep)===2?10:priority(ep)===1?4:0)+(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===(isShow?want[0]:row.episodes[0])?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
+   const backlogBonus=fromBacklog&&newPart(ep)?25:0
+   const score=backlogBonus+(hot&&newPart(ep)?20:0)+(priority(ep)===2?10:priority(ep)===1?4:0)+(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===(isShow?want[0]:row.episodes[0])?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
    const group=hot&&newPart(ep)?'comedy':lane||(x.tv&&newPart(ep)?(current?'missing':'season'):'general')
    queue.set(ep.url,{at:now,score,group,x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
@@ -196,10 +207,15 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   }
  }
  await Promise.all(providers.map(async p=>{
-  let errors=0
+  const report=stats.sources[p.line]={requests:0,nonempty:0,errors:0}
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
   for(const x of hot)jobs.push({mode:'search',query:x.title,target:x,tracked:true})
+  for(const [query,subjects] of targets?.queries||[]){
+   const task=jobs.find(j=>j.query===query)
+   if(task)task.subjects=subjects
+   else jobs.push({mode:'search',query,subjects})
+  }
   for(const x of alternate){
    const names=titleVariants(tracks[x.id])
    jobs.push({mode:'search',query:names[(cycle+Number(p.line))%names.length],target:x})
@@ -209,16 +225,27 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
   for(const x of desired)jobs.push({mode:'search',query:queryFor(x),target:x})
   for(const task of jobs){
-   if(errors>=3)break
+   if(report.errors>=3)break
    const start=Date.now()
+   report.requests++
    try{
     const rows=await fetcher(p,{...task,timeoutMs:7500})
+    if(rows.length)report.nonempty++
     if(task.tracked)searched.add(task.target.id)
     if(rows.length&&task.mode==='latest')requested.add(p.line)
     for(const raw of rows){
      if(paidRelease(raw)||excluded(raw))continue
      const row=['综艺','剧集'].includes(raw.kind)?{...raw,episodes:raw.episodes.filter(e=>mainPart(raw,e,now))}:raw
      if(!acceptable(row,p.line)||task.comedy&&(!comedy(row)||!recent(row,now)))continue
+     if(task.subjects){
+      const target=task.subjects.get(row.subjectId)
+      const part=missingRow(row,target)
+      if(part){
+       if(target.tv)rememberCount(state,target)
+       consider(part,p,target,target.tv?'season':'movie',true)
+      }
+      if(!task.target)continue
+     }
      if(task.movie){
       const family=task.movie,m=movieRow(family,row,now)
       if(!m)continue
@@ -254,7 +281,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
      if(x)consider(row,p,x)
      else if((task.mode==='latest'||task.comedy)&&row.subjectId&&Number(row.year)>=new Date(now).getUTCFullYear()-1)deferred.push({row,p})
     }
-   }catch{errors++;stats.feedErrors++}
+   }catch(error){
+    report.errors++;stats.feedErrors++
+    report.reason=error.httpStatus?'HTTP '+error.httpStatus:
+     error.message==='Catalog request timed out'?'timeout':'request/parse'
+   }
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }
  }))
@@ -281,6 +312,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     state.seasonNumbers[family.key]=number
    }
    if(confirmedSeason(family,number,release,now)&&sameSeasonEdition(row,release)&&!excluded(release)){
+    if(!plan.dry)rememberCount(state,release)
     seasonMatched++
     for(const entry of rows)consider(entry.row,entry.p,release,'season')
    }
@@ -311,7 +343,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  stats.movieLookups=movieLookups;stats.movieMatched=movieMatched
  let budget=plan.dry?0:Math.max(5,(plan.fill?26:18)-seasonLookups-movieLookups)
  if(!plan.dry){
-  const review=await refreshRatings(state,now,lookupSubject,wait,Math.min(3,budget))
+  const review=await refreshRatings(state,now,async row=>{
+   const x=await lookupSubject(row)
+   if(x&&row.kind==='剧集'&&x.id===row.subjectId&&row.year===x.year&&norm(row.title)===norm(x.title))rememberCount(state,x)
+   return x
+  },wait,Math.min(3,budget))
   budget=review.paused?0:budget-review.attempted
   stats.scoresUpdated=review.changed
  }
@@ -326,7 +362,13 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  for(const {row,p} of deferred){
   if(!attempted.has(row.subjectId)&&budget>0){
    attempted.add(row.subjectId);budget--
-   try{const x=await lookupSubject(row,deferred.filter(t=>t.row.subjectId===row.subjectId).map(t=>t.row));if(x)added.set(row.subjectId,x)}catch{budget=0}
+   try{
+    const x=await lookupSubject(row,deferred.filter(t=>t.row.subjectId===row.subjectId).map(t=>t.row))
+    if(x){
+     added.set(row.subjectId,x)
+     if(row.kind==='剧集'&&x.id===row.subjectId&&!excluded(x))rememberCount(state,x)
+    }
+   }catch{budget=0}
    await wait(400)
   }
   consider(row,p,added.get(row.subjectId))

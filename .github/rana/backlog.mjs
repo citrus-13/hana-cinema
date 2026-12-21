@@ -1,0 +1,65 @@
+import {readFileSync} from 'node:fs'
+import {norm} from './rules.mjs'
+import {excluded} from './selection.mjs'
+import {playable,mainPart,paidRelease} from './coverage.mjs'
+import {overseas} from './series-priority.mjs'
+import {identifySeason} from './season-backfill.mjs'
+
+// Verified subject metadata only. Every visit must obtain fresh source rows.
+const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
+const countOK=n=>Number.isInteger(n)&&n>0&&n<=400
+export function rememberCount(state,x){
+ if(!x?.tv||!/^\d{5,10}$/.test(x.id)||!countOK(x.total))return
+ state.episodeTotals??={}
+ state.episodeTotals[x.id]=x.total
+}
+function rotate(state,cursor,list,n){
+ const index=list.findIndex(t=>t.id===state[cursor])
+ const batch=list.slice(index+1).concat(list.slice(0,index+1)).filter(t=>!t.done).slice(0,n)
+ if(batch.length)state[cursor]=batch.at(-1).id
+ return batch
+}
+export function backlog(state,now,large){
+ const library=new Map(state.catalog.films.filter(f=>f.doubanId).map(f=>[f.doubanId,f]))
+ const targets=new Map(seeds.map(x=>[x.id,x]))
+ for(const [id,f] of library){
+  if(!targets.has(id)&&overseas(f)&&countOK(state.episodeTotals?.[id]))
+   targets.set(id,{id,title:f.title,year:f.year,rate:f.rating,tv:true})
+ }
+ const shows=[],films=[]
+ for(const x of targets.values()){
+  const f=library.get(x.id)
+  if(excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
+    ||x.premiere&&Date.parse(x.premiere)>now||f&&(x.year!==f.year||norm(f.title)!==norm(x.title)))continue
+  const eps=f?state.items[f.id]:[]
+  const keys=new Set(eps.filter(e=>mainPart(f,e,now)&&playable(e)).flatMap(e=>e.key==='1-2'?['1','2']:[e.key]))
+  const total=state.episodeTotals?.[x.id]||x.total
+  const done=x.tv?countOK(total)&&Array.from({length:total},(_,i)=>String(i+1)).every(k=>keys.has(k)):keys.size>0
+  const target={...x,total,keys,done,...(f?{film:{id:f.id}}:{})}
+  if(x.tv)shows.push(target)
+  else films.push(target)
+ }
+ const selected=[...rotate(state,'tvBacklogAfter',shows,large?8:4),
+                 ...rotate(state,'filmBacklogAfter',films,large?8:3)]
+ const queries=new Map()
+ for(const x of selected){
+  const query=x.query||x.title.replace(/\s*第\s*[零〇一二两三四五六七八九十\d]+\s*季$/u,'').trim()||x.title
+  if(!queries.has(query))queries.set(query,new Map())
+  queries.get(query).set(x.id,x)
+ }
+ return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:selected.length}
+}
+
+export function missingRow(row,x){
+ if(!x||!row.subjectId||row.subjectId!==x.id||row.year!==x.year)return
+ if(!x.tv){
+  if(!['电影','动漫'].includes(row.kind)||row.episodes.length!==1)return
+  return x.alias&&norm(row.title)===norm(x.alias)?{...row,title:x.title}:row
+ }
+ if(row.kind!=='剧集')return
+ const a=identifySeason(row.title),b=identifySeason(x.title)
+ if(b&&(a?.number!==b.number||a.key!==b.key))return
+ const episodes=row.episodes.filter(e=>/^[1-9]\d{0,2}$/.test(e.key)&&!x.keys.has(e.key)&&
+   (!countOK(x.total)||Number(e.key)<=x.total)&&!/[0-9]\s*[-+至]\s*[0-9]/.test(e.title))
+ return episodes.length?{...row,episodes}:null
+}

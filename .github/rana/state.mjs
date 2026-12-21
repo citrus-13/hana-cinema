@@ -105,11 +105,13 @@ export function validate(state,base){
 export function searchCursors(state){
  const out={}
  const rotation=['seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter']
- for(const key of ['movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
+ for(const key of ['tvBacklogAfter','filmBacklogAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
  }
  if(Number.isInteger(state?.comedyOffset)&&state.comedyOffset>=0&&state.comedyOffset<8)out.comedyOffset=state.comedyOffset
+ const totals=Object.entries(state?.episodeTotals||{}).filter(([id,n])=>/^\d{5,10}$/.test(id)&&Number.isInteger(n)&&n>=1&&n<=400)
+ if(totals.length)out.episodeTotals=Object.fromEntries(totals.slice(-3000))
  for(const field of ['seasonNumbers','movieNumbers']){
   const values=Object.entries(state?.[field]||{}).filter(([k,n])=>/^[\p{L}\p{N}]+\|[\p{L}\p{N}]+$/u.test(k)&&k.length<=128&&Number.isInteger(n)&&n>=1&&n<100)
   if(values.length)out[field]=Object.fromEntries(values.slice(-3000))

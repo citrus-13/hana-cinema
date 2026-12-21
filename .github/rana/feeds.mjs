@@ -227,7 +227,7 @@ export async function fetchFeed(provider, options = {}) {
   if (!Number.isFinite(requestedTimeout) || requestedTimeout <= 0) throw new Error('Invalid catalog timeout');
   const timeoutMs = Math.min(requestedTimeout, MAX_TIMEOUT_MS);
   const args = [
-    '--disable', '--silent', '--show-error', '--fail', '--globoff', '--compressed',
+    '--disable', '--silent', '--show-error', '--globoff', '--compressed',
     '--proto', '=http,https', '--max-redirs', '0', '--noproxy', '*',
     '--connect-timeout', String(Math.min(timeoutMs, 5_000) / 1000),
     '--max-time', String(timeoutMs / 1000), '--max-filesize', String(MAX_BYTES),
@@ -251,7 +251,11 @@ export async function fetchFeed(provider, options = {}) {
   const marker = stdout.lastIndexOf(Buffer.from(META_MARKER));
   if (marker < 0) throw new Error('Catalog response metadata is missing');
   const [status, contentType = ''] = stdout.subarray(marker + Buffer.byteLength(META_MARKER)).toString('utf8').split('\t');
-  if (!/^2\d\d$/.test(status)) throw new Error(`Catalog returned HTTP ${status}`);
+  if (!/^2\d\d$/.test(status)) {
+    const error = new Error('Catalog returned an unsuccessful status');
+    if (/^[1-5]\d\d$/.test(status)) error.httpStatus = Number(status);
+    throw error;
+  }
   const body = stdout.subarray(0, marker);
   if (body.length > MAX_BYTES) throw new Error('Catalog response exceeds the 4 MiB limit');
   const { rows, categories } = unpack(decodeBody(body, contentType));
