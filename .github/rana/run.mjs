@@ -1,5 +1,5 @@
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
-import {coverageIndex,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -232,6 +232,9 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  await (deps.discover||discover)(state,job,stats,now)
  const review=regular(state,job,now)
  const pending=takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
+ const follow=job.dry?[]:continuations(state,pending,job.fill?24:12,now)
+ stats.continuationTests=follow.length
+ pending.push(...follow)
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
  const targets=[

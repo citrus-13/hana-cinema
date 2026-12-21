@@ -238,12 +238,12 @@ test('Series premiere dates must be valid calendar dates. Updates are not premie
 test('Update a verified series even when it left the chart, filling the earliest gap first',async()=>{
  const s=initial(),m=metrics(),series={...x,id:'7272727',title:'追剧测试',tv:true,premiere:'2026-12-02'}
  const episode=n=>({key:String(n),title:'第'+n+'集',url:url.replace('feature','episode'+n)})
- const source={...row,title:series.title,kind:'剧集',subjectId:series.id,episodes:[1,3,4,5,6,7,8,9,10,11,12].map(episode)}
+ const source={...row,title:series.title,kind:'剧集',subjectId:series.id,episodes:[1,3,4,5,6,7,8,9,10,11,12,13,14,15].map(episode)}
  resultNew(s,[{q:{x:series,row:source,ep:episode(1),num:8},r:ok}],m,when)
  const film=s.catalog.films[0]
  assert.equal(film.premiere,series.premiere)
  await discover(s,plan('discover'),m,when,{fetcher:async(p,o)=>p.line===8&&o.mode==='search'&&o.query===series.title?[source]:[],lookupSubject:async()=>null,wait:async()=>{}})
- assert.deepEqual(s.queue.map(q=>q.ep.key),['3','4','5','6'])
+ assert.deepEqual(s.queue.map(q=>q.ep.key),Array.from({length:12},(_,i)=>String(i+3)))
  assert.equal(s.items[film.id].length,1)
  resultNew(s,[{q:s.queue[0],r:{...ok,ok:false}}],m,when)
  assert.equal(s.items[film.id].length,1)

@@ -49,3 +49,14 @@ test('inferred movies require ascending part, later release and an actor link',(
  assert.equal(n(a,[b]).item.id,'b');
  assert.equal(n(a,[{...b,actors:'无关演员'}]),null);
 });
+
+test('next movie uses release order, skips spinoffs and never jumps over a missing installment',()=>{
+ const movie=id=>f(id,'电影',{doubanId:id,kind:'电影',episodeCount:1});
+ for(const [a,b,c] of [['26260853','25728006','26631790'],['1866479','10741834','24773958'],
+   ['26336252','30433455','30433456'],['3878157','25788426','33450426']]){
+   const spinoff=movie('27163278');
+   assert.equal(n(movie(a),[spinoff,movie(c),movie(b)]).item.id,b);
+   assert.equal(n(movie(b),[spinoff,movie(c)]).item.id,c);
+   assert.equal(n(movie(a),[spinoff,movie(c)]),null);
+ }
+});

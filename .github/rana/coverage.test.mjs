@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {coveragePlan,mainPart,paidRelease,pick,rememberFailures} from './coverage.mjs'
+import {continuations,coveragePlan,mainPart,paidRelease,pick,rememberFailures} from './coverage.mjs'
 import {varietyKey} from './feeds.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 import {resultNew} from './run.mjs'
@@ -125,4 +125,23 @@ test('standard definition with insertions is accepted before a high resolution a
  assert.equal(s.items[id][0].lines[0].width,640)
  resultNew(s,[{q:{...q,num:22,ep:{...q.ep,url:'https://hn.bfvvs.com/play/best/index.m3u8'}},r:{...good,width:3840,height:2160}}],m,now)
  assert.deepEqual(s.items[id][0].lines.map(l=>l.width),[3840,640])
+})
+
+test('extend selected seasons only with distinct unserved main episodes in numerical order',()=>{
+ const s=state()
+ const row={...show,kind:'剧集',genres:'剧情'}
+ assert.equal(mainPart(row,part('7','第特辑集'),now),false)
+ const q=k=>({x,row,ep:part(String(k),'第'+k+'集')})
+ const mirror=k=>({...q(k),ep:{...q(k).ep,url:q(k).ep.url.replace('demo','mirror')}})
+ s.catalog.films=[{id:'one',doubanId:x.id}]
+ s.items.one=[{key:'3',lines:[{state:'ok',url:q(3).ep.url}]}]
+ const other={...q(4),x:{...x,id:'8888888'},row:{...row,subjectId:'8888888'}}
+ s.queue=[q(1),mirror(1),q(10),q(2),mirror(2),q(3),other,
+   {...q(5),row:{...row,year:'1999'}},{...q(6),row:show},
+   {...q(7),row:{...row,subjectId:'2222222'}},{...q(8),ep:part('8','第8集特别篇')},
+   {...q(9),ep:part('9','第9集会员专享')}]
+ assert.deepEqual(continuations(s,[q(1)],12,now),[q(2),q(10)])
+ assert.deepEqual(continuations(s,[q(1)],1,now),[q(2)])
+ assert.deepEqual(continuations(s,[q(3)],12,now),[])
+ assert.deepEqual(continuations(s,[],12,now),[])
 })

@@ -14,7 +14,7 @@ export function sameNumbering(eps,ep){
 }
 export function mainPart(r,e,now){
  if(paid.test(e.title)||!episodeEligible(r,e))return false
- if(r.kind==='剧集'&&/特别篇|先行|加更|彩蛋|合集|幕后|精编/.test(e.title))return false
+ if(r.kind==='剧集'&&/特别篇|特辑|先行|加更|彩蛋|合集|幕后|精编/.test(e.title))return false
  if(r.kind!=='综艺')return true
  if(extra.test(e.title)||/特别篇|加更版|纯享版|精编版|花絮|衍生版/.test(r.title))return false
  const day=e.key.match(/^(20\d\d)(\d\d)(\d\d)/)
@@ -137,4 +137,23 @@ export function pick(queue,limit,state){
   picked.push(...roundRobin(pool,limit-picked.length).map(q=>original.get(q)))
  }
  return picked
+}
+
+// After giving each lane a turn, finish short runs of unserved episodes.
+// Only consider the already screened queue, one URL per season and episode.
+export function continuations(state,chosen,limit,now){
+ const classify=coverageIndex(state)
+ const eligible=q=>q.x.tv&&!q.x.localId&&q.row?.kind==='剧集'&&q.x.id===q.row.subjectId&&
+   q.x.year===q.row.year&&/^[1-9]\d{0,2}$/.test(q.ep.key)&&!onHold(q.ep.url)&&
+   !paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&classify(q).tier===0
+ const groups=new Map(chosen.filter(eligible).map(q=>[q.x.id,new Map()]))
+ if(!groups.size)return []
+ const used=new Set(chosen.map(q=>q.x.id+'|'+q.ep.key))
+ for(const q of state.queue){
+  const group=groups.get(q.x.id)
+  if(!group||group.has(q.ep.key)||used.has(q.x.id+'|'+q.ep.key)||!eligible(q))continue
+  group.set(q.ep.key,q)
+ }
+ return [...groups.values()].sort((a,b)=>a.size-b.size)
+   .flatMap(group=>[...group.values()].sort((a,b)=>compareParts(a.ep,b.ep))).slice(0,limit)
 }

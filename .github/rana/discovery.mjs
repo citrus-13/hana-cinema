@@ -180,7 +180,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   }
   if(film)want.sort((a,b)=>priority(b)-priority(a))
   if(isShow)want.sort((a,b)=>Number(newPart(b))-Number(newPart(a))||compareParts(b,a))
-  for(const ep of want.slice(0,x.localId?1:x.tv?(plan.fill?12:4):1)){
+  const matchedSeries=x.tv&&!x.localId&&row.kind==='剧集'&&row.subjectId===x.id&&row.year===x.year
+  const cap=matchedSeries?(plan.fill?24:12):x.localId||!x.tv?1:plan.fill?12:4
+  for(const ep of want.slice(0,cap)){
    const score=(hot&&newPart(ep)?20:0)+(priority(ep)===2?10:priority(ep)===1?4:0)+(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===(isShow?want[0]:row.episodes[0])?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
    const group=hot&&newPart(ep)?'comedy':lane||(x.tv&&newPart(ep)?(current?'missing':'season'):'general')
