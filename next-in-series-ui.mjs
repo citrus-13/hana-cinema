@@ -14,7 +14,22 @@ const load=()=> {
   return pending;
 };
 if(root){
+  function addOfficialSourcesLink(){
+    const footer=root.querySelector('.foot');
+    if(!footer || footer.querySelector('[data-rana-official-sources]')) return;
+    const link=document.createElement('a');
+    link.className='rana-official-sources';
+    link.dataset.ranaOfficialSources='';
+    link.href=new URL('./overseas-free.html',location.href).href;
+    link.textContent='国外官方资源';
+    link.style.color='var(--rose)';
+    link.style.textDecoration='none';
+    link.style.whiteSpace='nowrap';
+    link.setAttribute('aria-label','国外剧集官方免费播放入口');
+    footer.append(link);
+  }
   function update(){
+    addOfficialSourcesLink();
     const id=location.hash.match(/^#\/watch\/([a-zA-Z0-9_-]+)(?:\?|$)/)?.[1];
     if(!id){route='';panel?.remove();panel=null;return;}
     const anchor=root.querySelector('.wrap.similar');
