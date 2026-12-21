@@ -30,11 +30,11 @@ export function compact({catalog,items}){
   })
   if(eps.length&&eps.every(e=>e.lines.length))standby[f.id]=eps
  }
- return {...catalog,films:catalog.films.map(f=>({...f,description:f.credit||f.language?f.description:'',backdrop:f.credit||f.language?f.backdrop:''})),standby}
+ return {...catalog,standby}
 }
 export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g
- assert.equal([...html.matchAll(token)].length,1,'unexpected lite entry')
+ assert.equal([...html.matchAll(token)].length,1,'unexpected catalog entry')
  const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Europe/Paris',month:'numeric',day:'numeric'}).format(state.catalog.publishedAt)
  const json=JSON.stringify(compact(state)).replaceAll('<','\\u003c')
  return html.replace(token,()=>'<script type="application/json" id="rana-library" data-date="'+date+'">'+json+'</script>')
@@ -42,7 +42,7 @@ export function refresh(html,state){
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  const root=process.argv[2]||process.cwd(),state=readBase(root)
  validate(state,state)
- const path=join(root,'lite.html'),html=refresh(readFileSync(path,'utf8'),state)
+ const path=join(root,'index.html'),html=refresh(readFileSync(path,'utf8'),state)
  writeFileSync(path+'.partial',html)
  renameSync(path+'.partial',path)
 }

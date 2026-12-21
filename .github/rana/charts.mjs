@@ -24,7 +24,7 @@ function publicIPv4(address) {
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) || (a === 203 && b === 0 && c === 113))
 }
 
-function publicLookup(host, options, callback) {
+export function publicLookup(host, options, callback) {
   dns.lookup(host, {family:4, all:true}, (error, addresses) => {
     if (error) return callback(error)
     if (!addresses.length || addresses.some(item => !publicIPv4(item.address))) return callback(new Error('Non-public address refused'))
@@ -41,10 +41,10 @@ function doubanURL(value) {
 }
 
 // No cookies, credentials, proxy, redirects, or arbitrary request destinations.
-async function secureJSON(value, referer) {
+export async function secureJSON(value, referer) {
   const url = doubanURL(value)
   const ref = doubanURL(referer)
-  if (!/^\/(?:j\/search_subjects|rexxar\/api\/v2\/(?:subject_collection\/(?:movie_top250|movie_showing|movie_hot_gaia|tv_hot)\/items|(?:movie|tv)\/[1-9]\d{4,11}))$/.test(url.pathname)) {
+  if (!/^\/(?:j\/search_subjects|rexxar\/api\/v2\/(?:subject_collection\/(?:movie_top250|movie_soon|movie_showing|movie_hot_gaia|tv_hot)\/items|(?:movie|tv)\/[1-9]\d{4,11}))$/.test(url.pathname)) {
     throw new Error('Unsupported metadata endpoint')
   }
   return new Promise((resolve, reject) => {

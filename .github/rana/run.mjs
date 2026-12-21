@@ -1,3 +1,4 @@
+import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
 import {coverageIndex,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
@@ -73,6 +74,7 @@ export function regular(state,job,now){
   if(fallback)retries.push(fallback)
   if(alternative)untested.push(alternative)
  }
+ // Rotate previously unavailable titles back through the normal guarded check.
  for(const list of [primary,extras,retries])list.sort((a,b)=>b.age-a.age||a.film.id.localeCompare(b.film.id))
  if(job.dry||job.weekly&&job.publish){
   const sample=[]
@@ -104,8 +106,10 @@ export function regular(state,job,now){
  }
  const lastGap=pending.findLast(t=>t.film.kind==='剧集')
  if(lastGap)state.episodeAfter=lastGap.film.id
- if(job.fill)return [...pending,...retries.slice(0,Math.max(0,40-pending.length))]
- return [...priority,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
+ const recheck=primary.filter(t=>state.catalog.cinema?.retry?.[t.film.id]&&t.age>=2*3600000).slice(0,8)
+ for(const t of recheck)primary.splice(primary.indexOf(t),1)
+ if(job.fill)return [...recheck,...pending,...retries.slice(0,Math.max(0,40-pending.length))]
+ return [...priority,...recheck,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
@@ -131,6 +135,10 @@ export function resultExisting(state,tests,metrics,now){
    const standby=fixed&&tests.some(t=>t.ep===ep&&t.l!==l&&
     checkPlayback(t.r,'短集',fixed)&&Math.abs(t.r.duration-fixed)<=3)
    if(!quorum||!(standby||successes.has(l.provider)))continue
+   if(state.catalog.cinema&&film.episodeCount===1&&ep.lines.filter(t=>t.state==='ok'&&!onHold(t.url)).every(t=>t===l||state.misses[digest(t.url)])){
+    state.catalog.cinema.retry??={}
+    state.catalog.cinema.retry[film.id]=now
+   }
    const prior=state.misses[k]
    if(prior&&now-prior.stamp<16*3600000)continue
    state.misses[k]={stamp:now,count:(prior?.count||0)+1}
@@ -138,6 +146,7 @@ export function resultExisting(state,tests,metrics,now){
    if(state.misses[k].count>=2){l.state='bad';l.checkedAt=now;affected.add(film);metrics.down++}
    continue
   }
+  if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[film.id]
   delete state.misses[k]
   state.timings[k]=r.duration
   Object.assign(l,{state:'ok',ms:Math.round(r.ms),height:r.height,width:r.width,checkedAt:now,bitrate:Math.round(l.sizeBytes?8*l.sizeBytes/r.duration:r.bitrate||0),adSignals:r.adSignals})
@@ -156,6 +165,9 @@ export function resultNew(state,tests,metrics,now){
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
   if(paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
+  const track=state.catalog.cinema?.tracks?.[x.id]
+  if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
+  if(track?.minutes&&!x.tv&&Math.abs(r.duration-track.minutes*60)>Math.max(300,track.minutes*6))continue
   let f=byId.get(x.id)
   if(x.localId){
    f=byFilm.get(x.localId)
@@ -197,6 +209,7 @@ export function resultNew(state,tests,metrics,now){
   if(ranked.filter(l=>l.state==='ok').indexOf(line)>=3)continue
   // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
   entry.lines=ranked
+  if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[f.id]
   if(prev&&ranked[0]===line)metrics.upgraded++
   if(q.group)metrics[q.group+'Lines']=(metrics[q.group+'Lines']||0)+1
   metrics.newLines++
@@ -215,6 +228,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   state.catalog.board=b.board;stats.updated=b.updated;stats.failed=b.failed
  }
  attach(state.catalog)
+ if(!job.dry&&!deps.discover)await refreshCinema(state,now,stats)
  await (deps.discover||discover)(state,job,stats,now)
  const review=regular(state,job,now)
  const pending=takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
@@ -254,7 +268,10 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
  const effective=stats.scoresUpdated||stats.updated.length||stats.confirmed||stats.newLines||stats.down
  const publish=Boolean(job.publish&&effective)
- if(publish)state.catalog.publishedAt=Math.max(now,Date.now())
+ if(publish){
+  state.catalog.publishedAt=Math.max(now,Date.now())
+  eventLog(state,base,state.catalog.publishedAt)
+ }
  stats.publish=publish;stats.queued=state.queue.length
  stats.films=state.catalog.films.length
  stats.verified=state.catalog.films.filter(f=>f.verified).length

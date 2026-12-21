@@ -268,7 +268,7 @@ export async function fetchFeed(provider, options = {}) {
     return [{
       ...(/^[0-9]{5,10}$/.test(String(row.vod_douban_id || '')) ? {subjectId:String(row.vod_douban_id)} : {}),
       externalId, title, alias: plain(first(row.vod_sub, row.subname, row.alias)), kind, year,
-      area: plain(row.vod_area ?? row.area), actors: plain(row.vod_actor ?? row.actor),
+      audio: plain(row.vod_lang ?? row.lang), area: plain(row.vod_area ?? row.area), actors: plain(row.vod_actor ?? row.actor),
       director: plain(row.vod_director ?? row.director),
       description: plain(first(row.vod_content, row.des, row.description, row.vod_blurb)),
       poster: link(first(row.vod_pic, row.pic, row.poster), provider.endpoint), genres,

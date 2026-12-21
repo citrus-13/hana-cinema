@@ -1,3 +1,4 @@
+import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
 import {sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
@@ -82,7 +83,13 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const cinema=new Set(state.catalog.board.showing.map(x=>x.id))
  const films=active.filter(x=>!x.tv&&byFilmRank.has(x.id)).sort((a,b)=>byFilmRank.get(a.id)-byFilmRank.get(b.id))
  const releases=active.filter(x=>!x.tv&&cinema.has(x.id)&&!byFilmRank.has(x.id)&&!x.title.includes('演唱会'))
- const hot=plan.dry?[]:[...rotate(films,Math.floor(now/10800000)*12).slice(0,12),...rotate(releases,Math.floor(now/10800000)*4).slice(0,4)]
+ const tracks=state.catalog.cinema?.tracks||{}
+ const due=plan.dry?[]:movieSearches(state,now)
+ const fallback=[...films,...releases].filter(x=>!tracks[x.id])
+ const hot=plan.dry?[]:distinct([...fallback,...due]).slice(0,64)
+ const searched=new Set(),audio=new Map()
+ const alternate=rotate(hot.filter(x=>titleVariants(tracks[x.id]).length),Math.floor(now/10800000)*7).slice(0,7)
+ stats.aliasSearches=alternate.length
  stats.featureSearches=hot.length
  const pending=plan.daily?active:plan.charts?rotate(active,Math.floor(now/21600000)*5).slice(0,5):[]
  const upgrades=plan.charts&&!plan.dry?rotate(lower,Math.floor(now/21600000)*8).slice(0,8):[]
@@ -105,7 +112,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }).sort((a,b)=>a.id.localeCompare(b.id))
  const follow=rotate(airing,Math.floor(now/10800000)*5).slice(0,plan.daily?10:5)
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
- const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!hot.some(h=>h.id===x.id)).slice(0,(plan.daily?165:plan.fill?50:55)-hot.length)
+ const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const queuedOK=q=>!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
    (state.failedParts?.[digest(q.ep.url)]||0)<now-86400000
@@ -123,6 +130,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  let collected=0
  function consider(row,p,x,lane){
   if(!x||excluded(x)||excluded(row)||!acceptable(row,p.line))return
+  const track=tracks[x.id]
+  if(track&&(excluded(track)||(!x.film&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))return
   if(x.localId){
    // Without a subject ID require the original title, release year, category
    // and either a credited person or a unique exact multi-episode count.
@@ -132,8 +141,12 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const sameSeries=f.episodeCount>=3&&f.episodeCount===row.episodes.length&&norm(f.title).length>=4
    if(!sameSeries&&!overlap(f.actors,row.actors)&&!overlap(f.director,row.director))return
    if(!x.tv&&row.episodes.length!==1)return
-  }else if(!fits(row,x,x.tv)&&!sameSeasonEdition(row,x))return
+  }else if(!fits(row,x,x.tv)&&!sameSeasonEdition(row,x)&&!aliasMatch(row,x,track))return
   if(!x.localId&&!x.film&&state.catalog.films.some(f=>!f.doubanId&&f.year===x.year&&norm(f.title)===norm(x.title)))return
+  if(track&&row.audio&&row.subjectId===x.id&&!x.tv){
+   if(!audio.has(x.id))audio.set(x.id,{})
+   audio.get(x.id)[p.line]=row.audio
+  }
   const existing=x.film&&state.items[x.film.id]
   const current=known.get(x.film?.id)
   if(current&&(excluded(current)||current.kind!==row.kind))return
@@ -147,7 +160,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     .filter(ep=>{
       const same=existing?.find(z=>z.key===ep.key)
       if(!same)return !x.localId
-      return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id])
+      return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id]&&!state.catalog.cinema?.retry?.[x.film?.id])
     })
   if(!want.length)return
   const newPart=ep=>!existing?.some(e=>e.key===ep.key&&
@@ -181,7 +194,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   let errors=0
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
-  for(const x of hot)jobs.push({mode:'search',query:x.title,target:x})
+  for(const x of hot)jobs.push({mode:'search',query:x.title,target:x,tracked:true})
+  for(const x of alternate){
+   const names=titleVariants(tracks[x.id])
+   jobs.push({mode:'search',query:names[(cycle+Number(p.line))%names.length],target:x})
+  }
   for(const query of focus?.keywords||[])jobs.push({mode:'search',query,comedy:true})
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
@@ -191,6 +208,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const start=Date.now()
    try{
     const rows=await fetcher(p,{...task,timeoutMs:7500})
+    if(task.tracked)searched.add(task.target.id)
     if(rows.length&&task.mode==='latest')requested.add(p.line)
     for(const raw of rows){
      if(paidRelease(raw)||excluded(raw))continue
@@ -235,6 +253,14 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }
  }))
+ if(!plan.dry){
+  state.cinemaChecks=Object.fromEntries(Object.keys(tracks).map(id=>[id,searched.has(id)?now:state.cinemaChecks?.[id]||0]))
+  stats.moviesSearched=searched.size
+  for(const [id,votes] of audio){
+   const language=consensus(votes)
+   if(language)tracks[id].audio=language
+  }
+ }
  for(const {row,p,x} of seasonKnown)consider(row,p,x)
  if(!plan.dry&&seasonScan.selected.length)state.seasonAfter=seasonScan.selected.at(-1).key
  const orderedSeason=planSeasons(seasonCandidates,state.seasonNumbers)

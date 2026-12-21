@@ -116,7 +116,7 @@ export function coverageIndex(state){
   const film=films.get(q.x.id)
   const episodes=film&&state.items[film.id]
   const part=episodes?.find(e=>e.key===q.ep.key)||(!q.x.tv&&episodes?.length===1?episodes[0]:null)
-  const count=part?.lines.filter(l=>l.state==='ok'&&!onHold(l.url)).length||0
+  const count=state.catalog.cinema?.retry?.[film?.id]?0:part?.lines.filter(l=>l.state==='ok'&&!onHold(l.url)).length||0
   return {tier:Math.min(count,2),featured:!q.x.tv&&featured.has(q.x.id)}
  }
 }
