@@ -111,6 +111,8 @@ export function varietyKey(title){
 function episodeKey(title, index, count, kind) {
   const name = title.normalize('NFKC').trim();
   if(kind==='剧集'&&/^第0?1[-+至]0?2集$/.test(name))return '1-2'
+  // Some drama feeds omit 集, so 第3 and 第03集 must share one episode.
+  if (kind === '剧集' && /^第0*[1-9]\d{0,2}$/.test(name)) return String(Number(name.slice(1)));
   const numeral = '[0-9零〇一二两兩三四五六七八九十百千]+';
   const numbered = name.match(new RegExp(`^第?(${numeral})[集话話回期](?:[\\s._-]*(上|中|下))?`))
     || name.match(/^(?:S\d+\s*)?E(?:P(?:ISODE)?)?[\s._-]*0*(\d+)(?:\b|[集话話])/i)
