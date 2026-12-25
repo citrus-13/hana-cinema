@@ -36,7 +36,30 @@ export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g
  assert.equal([...html.matchAll(token)].length,1,'unexpected catalog entry')
  const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Europe/Paris',month:'numeric',day:'numeric'}).format(state.catalog.publishedAt)
- const json=JSON.stringify(compact(state)).replaceAll('<','\\u003c')
+ const encode=value=>JSON.stringify(value).replaceAll('<','\\u003c')
+ const payload=compact(state)
+ // Progressive releases put the six featured titles before the app and slow-path data last.
+ // Older templates still receive the complete original payload in one element.
+ const feature=/<script type="application\/json" id="rana-feature">[^]*?<\/script>/g
+ const details=/<script type="application\/json" id="rana-details">[^]*?<\/script>/g
+ const nf=[...html.matchAll(feature)].length,nd=[...html.matchAll(details)].length
+ if(nf||nd){
+  assert.equal(nf,1,'unexpected feature entry')
+  assert.equal(nd,1,'unexpected details entry')
+  const picks=['星际穿越','蓝色星球 第二季','请回答1988','盗梦空间','春日','流浪地球2']
+   .map(title=>payload.films.find(f=>f.title===title&&f.verified&&!f.failed)).filter(Boolean)
+   .map(f=>({...f,description:'',uhd:payload.uhd?.[f.id]}))
+  const descriptions={}
+  payload.films=payload.films.map(f=>{
+   if(!f.description||f.description.includes('短剧'))return f
+   descriptions[f.id]=f.description
+   return {...f,description:''}
+  })
+  html=html.replace(feature,()=>'<script type="application/json" id="rana-feature">'+encode(picks)+'</script>')
+   .replace(details,()=>'<script type="application/json" id="rana-details">'+encode({descriptions,standby:payload.standby})+'</script>')
+  delete payload.standby
+ }
+ const json=encode(payload)
  return html.replace(token,()=>'<script type="application/json" id="rana-library" data-date="'+date+'">'+json+'</script>')
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){

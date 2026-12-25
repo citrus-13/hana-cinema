@@ -49,3 +49,21 @@ test('Lite includes public working lines only, rejects malformed templates and e
  assert.throws(()=>refresh(html+html,state))
  assert.throws(()=>refresh('no data',state))
 })
+test('Progressive refresh preserves descriptions, checked lines and feature data without executable markup',()=>{
+ const {id,film,state}=setup()
+ Object.assign(film,{title:'星际穿越',verified:1,description:'</script><script>void 0</script>'})
+ const feature='<script type="application/json" id="rana-feature">[]</script>'
+ const library='<script type="application/json" id="rana-library" data-date="abc">{}</script>'
+ const details='<script type="application/json" id="rana-details">{}</script>'
+ const out=refresh(feature+library+details,state)
+ assert.equal(refresh(out,state),out)
+ assert.throws(()=>refresh(feature+library,state))
+ assert.throws(()=>refresh(feature+library+details+details,state))
+ assert(!out.includes(film.description))
+ const [picks,data,extra]=Array.from(out.matchAll(/<script [^>]+>(.*?)<\/script>/g),m=>JSON.parse(m[1]))
+ assert.equal(picks[0].id,id)
+ assert.equal(data.films[0].description,'')
+ assert.equal(data.standby,undefined)
+ data.films[0].description=extra.descriptions[id]
+ assert.deepEqual({...data,standby:extra.standby},compact(state))
+})
