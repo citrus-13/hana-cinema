@@ -6,7 +6,7 @@ const load=()=> {
   if (pending) return pending;
   pending=Promise.resolve().then(async()=>{
     const embedded=document.querySelector('#rana-library');
-    if(embedded) return JSON.parse(embedded.textContent).films;
+    if(embedded) return embedded.ranaFilms ?? JSON.parse(embedded.textContent).films;
     const response=await fetch(new URL('./catalog.json',location.href),{credentials:'omit',cache:'no-cache'});
     if(!response.ok) throw Error('catalog unavailable');
     return (await response.json()).films;
@@ -60,7 +60,13 @@ if(root){
       anchor.before(panel);
     });
   }
-  const observer=new MutationObserver(update);
+  // Ignore normal shelf, search and playback mutations once the links exist.
+  const observer=new MutationObserver(changes=>{
+    if(location.hash.startsWith('#/watch/')){
+      if(changes.some(c=>Array.from(c.addedNodes).some(n=>n.nodeType===1&&
+        (n.matches('.similar,.foot')||n.querySelector('.similar,.foot')))))update();
+    }else if(changes.some(c=>c.target===root))update();
+  });
   observer.observe(root,{childList:true,subtree:true});
   window.addEventListener('hashchange',update);
   update();
