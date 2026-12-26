@@ -51,15 +51,27 @@ export function backlog(state,now,large){
   if(x.tv)shows.push(target)
   else films.push(target)
  }
+ // Finish nearly complete seasons independently from the main rotation.
+ // A single query also covers every known missing season of the same name.
+ const near=shows.filter(x=>x.film&&x.keys.size&&!x.done&&countOK(x.total)&&x.total-x.keys.size<=3)
  const selected=[...rotate(state,'tvBacklogAfter',shows,large?8:4),
-                 ...rotate(state,'filmBacklogAfter',films,large?8:3)]
- const queries=new Map()
- for(const x of selected){
-  const query=x.query||x.title.replace(/\s*第\s*[零〇一二两三四五六七八九十\d]+\s*季$/u,'').trim()||x.title
-  if(!queries.has(query))queries.set(query,new Map())
-  queries.get(query).set(x.id,x)
+                 ...rotate(state,'filmBacklogAfter',films,large?8:3),
+                 ...rotate(state,'finishAfter',near,large?4:2)]
+ const term=x=>x.query||x.title.replace(/\s*第\s*[零〇一二两三四五六七八九十\d]+\s*季$/u,'').trim()||x.title
+ const queries=new Map(selected.map(x=>[term(x),new Map()]))
+ for(const x of [...shows,...films]){
+  if(!x.done)queries.get(term(x))?.set(x.id,x)
  }
- return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:selected.length}
+ const count=[...queries.values()].reduce((n,m)=>n+m.size,0)
+ return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:count}
+
+}
+
+export function twoCredits(row,x){
+ if(!Array.isArray(x.cast))return false
+ const names=new Set(String(row.actors||'').split(/[,，/、|]/u).map(norm))
+ const shared=new Set(x.cast.map(norm).filter(n=>n.length>=2&&!/^(未知|不详|暂无|佚名|演员)$/.test(n)&&names.has(n)))
+ return shared.size>=2
 }
 
 // A feed can omit "第一季" on the original release. Require the complete
@@ -67,10 +79,8 @@ export function backlog(state,now,large){
 function originalSeason(row,x,season){
  if(season?.number!==1||norm(row.title)!==season.key||!countOK(x.total)||x.total<2||
    row.episodes.length!==x.total||!Array.isArray(x.cast))return false
- const names=new Set(String(row.actors||'').split(/[,，/、|]/u).map(norm))
- const shared=new Set(x.cast.map(norm).filter(n=>n.length>=2&&!/^(未知|不详|暂无|佚名|演员)$/.test(n)&&names.has(n)))
  const parts=new Set(row.episodes.map(e=>e.key))
- return shared.size>=2&&Array.from({length:x.total},(_,i)=>String(i+1)).every(k=>parts.has(k))
+ return twoCredits(row,x)&&Array.from({length:x.total},(_,i)=>String(i+1)).every(k=>parts.has(k))
 }
 export function numberedEpisode(ep,total){
  if(!/^[1-9]\d{0,2}$/.test(ep.key))return false

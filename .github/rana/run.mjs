@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url'
 import {reviewedFile,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
-import {expectedRuntime} from './backlog.mjs'
+import {durationMatches,alternatives,candidatePassed,preferMeasured} from './alternatives.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
 const trustedProviders=new Set(['10','19','212',...providers.map(p=>String(p.line))])
@@ -168,7 +168,7 @@ export function resultNew(state,tests,metrics,now){
   if(paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   const track=state.catalog.cinema?.tracks?.[x.id]
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
-  if(!expectedRuntime(x,r?.duration))continue
+  if(r?.overlay===true||!durationMatches(q,r?.duration))continue
   if(track?.minutes&&!x.tv&&Math.abs(r.duration-track.minutes*60)>Math.max(300,track.minutes*6))continue
   let f=byId.get(x.id)
   if(x.localId){
@@ -223,6 +223,10 @@ export function resultNew(state,tests,metrics,now){
  }
  attach(state.catalog)
 }
+export function newTarget(q){
+ const premiere=!q.x.tv||q.ep.key==='1'||q.ep.key==='1-2'
+ return {url:q.ep.url,provider:String(q.num),samples:premiere?3:2}
+}
 export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const job=plan(mode,now)
  const {base,state,warm}=restore(root,cache)
@@ -246,18 +250,27 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   ...review.map(t=>({url:t.l.url,provider:t.l.provider,priority:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
   ...pending.map(q=>{
    const {tier,featured}=classify(q)
-   return {url:q.ep.url,provider:String(q.num),priority:tier===0&&featured?-1:tier}
+   return {...newTarget(q),priority:tier===0&&featured?-1:tier}
   }),
  ]
  stats.firstSourceTests=targets.filter(t=>t.priority<=0).length
  stats.featureTests=targets.filter(t=>t.priority===-1).length
  const schedule=targets.map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
- const reports=schedule.length?await run(schedule.map(({url,provider})=>({url,provider})),{parallel:3,timeout:16000,allowedHosts}):[]
+ const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),{parallel:3,timeout:16000,allowedHosts}):[]
  if(reports.length!==targets.length)throw Error('Incomplete playback reports')
  const results=[]
  for(const [j,t] of schedule.entries())results[t.i]=reports[j]
 
+ const firstPass=pending.map((q,i)=>({q,r:results[review.length+i]}))
+ const spares=alternatives(state,firstPass,now,job.dry?0:job.daily||job.fill?14:8)
+ stats.alternativeTests=spares.length
+ if(spares.length){
+  const next=spares.map(newTarget)
+  const extra=await run(next,{parallel:3,timeout:16000,allowedHosts})
+  if(extra.length!==next.length)throw Error('Incomplete backup playback reports')
+  targets.push(...next);pending.push(...spares);results.push(...extra)
+ }
  stats.tested=targets.length;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  console.log('Checks',JSON.stringify(stats))
@@ -265,7 +278,15 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  if(review.length>=5&&review.filter((_,i)=>results[i].ok).length===0)throw Error('Playback checks unavailable, last publication retained')
  resultExisting(state,review.map((t,i)=>({...t,r:results[i]})),stats,now)
  const tested=pending.map((q,i)=>({q,r:results[review.length+i]}))
- resultNew(state,tested,stats,now)
+ stats.screened=tested.filter(t=>t.r?.frameChecks>=2).length
+ stats.overlays=tested.filter(t=>t.r?.overlay===true).length
+ stats.unreadable=tested.filter(t=>t.r?.error==='screenUnavailable').length
+ const firstGood=new Set(firstPass.filter(candidatePassed).map(({q})=>q.x.id+'|'+q.ep.key))
+ const eligible=preferMeasured(tested)
+ const saved=new Set(eligible.map(t=>t.q.ep.url))
+ stats.rescued=spares.filter(q=>saved.has(q.ep.url)&&!firstGood.has(q.x.id+'|'+q.ep.key)).length
+ stats.cleanTests=eligible.filter(t=>!t.r.adSignals&&t.r.width>=1920&&t.r.height>=700).length
+ resultNew(state,eligible,stats,now)
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
  if(!job.dry)rememberFailures(state,tested,now)
@@ -291,7 +312,11 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
     '| '+[id,r.requests,r.nonempty,r.errors,r.reason||'—'].join(' | ')+' |')
   const gaps=job.dry?'':('补库清单本轮检索 '+stats.backlogScanned+' 个条目。检索前待补剧季 '+stats.pendingTV+'，电影 '+stats.pendingMovies+'。')
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
-   '### 采集情况','',gaps,'','| 来源编号 | 请求 | 非空响应 | 异常 | 最近异常 |',
+   '### 采集情况','',gaps,'',
+   ...(stats.watch?['扩展榜单读取 '+stats.watch.pages+' 页，复核 '+stats.watch.lookups+' 部，确认 '+stats.watch.verified+' 部，含别名 '+stats.watch.aliases+' 部，找到 '+(stats.watch.candidates||0)+' 条新候选，资料读取异常 '+stats.watch.errors+' 次。','']:[]),
+   '画面上方抽查完成 '+stats.screened+' 条，排除疑似广告横幅 '+stats.overlays+' 条，画面检查失败 '+stats.unreadable+' 条。只抽查部分时点。','',
+   '合并 '+(stats.queriesSaved||0)+' 次重复检索，同轮另测 '+stats.alternativeTests+' 条备选，首选未通过后有 '+stats.rescued+' 条备选通过。候选中有 '+stats.cleanTests+' 条宽度达到 1920 且未识别出插播，含宽银幕。','',
+   '| 来源编号 | 请求 | 非空响应 | 异常 | 最近异常 |',
    '|---|---:|---:|---:|---|',...lines,'',''
   ].join('\n'))
  }

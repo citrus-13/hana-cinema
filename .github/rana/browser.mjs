@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
+import { createInspector, inspectCandidate } from './overlay.mjs'
 import { identifyBreaks } from './quality.mjs'
 
 const require = createRequire(import.meta.url)
@@ -86,7 +87,9 @@ async function executable(chromePath) {
 }
 
 // Runs on about:blank. Only the installed, pinned HLS bundle is injected.
-async function pageProbe({ url, provider, timeout }) {
+async function pageProbe({ url, provider, timeout, samples = 0 }) {
+  const positions = samples === 3 ? [.12, .51, .87] : samples === 2 ? [.24, .74] : []
+  const bands = []
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
   const video = document.createElement('video')
@@ -107,7 +110,7 @@ async function pageProbe({ url, provider, timeout }) {
       done = true
       clearTimeout(timer)
       clearInterval(poll)
-      const output = { ok: !error, width: video.videoWidth || 0, height: video.videoHeight || 0,
+      const output = { bands, ok: !error, width: video.videoWidth || 0, height: video.videoHeight || 0,
         adSignals: 0, bitrate, ms: firstPlaying || elapsed(), duration: Number.isFinite(video.duration) ? video.duration : 0 }
       if (frameHandle !== undefined) video.cancelVideoFrameCallback(frameHandle)
       video.onerror = null
@@ -136,7 +139,7 @@ async function pageProbe({ url, provider, timeout }) {
       const count = decodedFrames()
       if (target === undefined && count > 1 && video.currentTime > initialTime + 0.6) {
         if (!Number.isFinite(video.duration) || video.duration < 3) { void finish('seekUnavailable'); return }
-        target = Math.min(video.duration * 0.35, 62)
+        target = positions.length ? video.duration * positions[0] : Math.min(video.duration * 0.35, 62)
         if (Math.abs(target - video.currentTime) < 1) target = Math.min(video.currentTime + 2, video.duration - 0.8)
         if (Math.abs(target - video.currentTime) < 0.7) { void finish('seekUnavailable'); return }
         previous = count
@@ -144,6 +147,24 @@ async function pageProbe({ url, provider, timeout }) {
         try { video.currentTime = target } catch { void finish('seekFailed') }
       } else if (target !== undefined && seeked && video.currentTime > target + 0.55
         && count > previous + 1 && (!hasFrameCallbacks || frameTime > target + 0.3)) {
+        if (positions.length) {
+          try {
+            const canvas = document.createElement('canvas')
+            const h = Math.floor(video.videoHeight * .23)
+            canvas.width = Math.min(video.videoWidth, 1600)
+            canvas.height = Math.min(400, Math.round(h * canvas.width / video.videoWidth))
+            if (!canvas.height) throw Error('Empty picture')
+            canvas.getContext('2d').drawImage(video, 0, 0, video.videoWidth, h, 0, 0, canvas.width, canvas.height)
+            bands.push(canvas.toDataURL('image/jpeg', .9).split(',')[1])
+            if (bands.length < positions.length) {
+              previous = count
+              seeked = false
+              target = video.duration * positions[bands.length]
+              video.currentTime = target
+              return
+            }
+          } catch { void finish('screenUnavailable'); return }
+        }
         void finish()
       }
     }, 150)
@@ -159,6 +180,7 @@ async function pageProbe({ url, provider, timeout }) {
       }
       frameHandle = video.requestVideoFrameCallback(frame)
     }
+    if (positions.length) video.defaultPlaybackRate = video.playbackRate = 2
     const play = () => void video.play().catch(error => void finish(['NotAllowedError', 'SecurityError'].includes(error?.name) ? 'playbackBlocked' : 'playbackFailed'))
     try {
       if (/\.m3u8(?:[?#]|$)/i.test(url)) {
@@ -235,7 +257,7 @@ async function probeOne(browser, target, policy, bundle, timeout) {
       page.evaluate(pageProbe, { ...target, timeout }),
       new Promise(resolve => { deadline = setTimeout(() => resolve(fail('timeout')), timeout + 2500) }),
     ])
-    if (blocked) return { ...result, ok: false, error: 'blockedRequest' }
+    if (blocked) return fail('blockedRequest')
     if (!result || ![result.width, result.height, result.adSignals, result.bitrate, result.ms, result.duration].every(Number.isFinite)
       || result.ok && (!result.width || !result.height || result.duration <= 0)) return fail('invalidProbeResult')
     return result
@@ -259,7 +281,7 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, chrom
   if (!queue.length) return results
   const chrome = await executable(chromePath)
   if (!chrome) { for (const { index } of queue) results[index] = fail('chromeUnavailable'); return results }
-  let browser
+  let browser, reader
   try {
     const [{ chromium }, bundle] = await Promise.all([import('playwright-core'), readFile(require.resolve('hls.js/dist/hls.min.js'), 'utf8')])
     browser = await chromium.launch({ executablePath: chrome, headless: true, chromiumSandbox: true, timeout: 15000,
@@ -267,15 +289,23 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, chrom
       args: ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
         '--disable-breakpad', '--disable-crash-reporter', '--no-proxy-server'] })
     let cursor = 0
+    reader = createInspector()
     const worker = async () => {
       while (cursor < queue.length) {
         const { target, index } = queue[cursor++]
-        results[index] = await probeOne(browser, { url: target.url, provider: target.provider }, policy, bundle, integer(timeout, 14000, 1000, 30000))
+        const samples = [2, 3].includes(target.samples) ? target.samples : 0
+        const base = integer(timeout, 14000, 1000, 30000)
+        const result = await probeOne(browser, { url: target.url, provider: target.provider, samples },
+          policy, bundle, samples ? Math.max(base, 28000) : base)
+        results[index] = await inspectCandidate(result, samples, reader)
       }
     }
     await Promise.all(Array.from({ length: Math.min(queue.length, integer(parallel, 3, 1, 3)) }, worker))
   } catch {
     for (const { index } of queue) if (results[index].error === 'invalidTarget') results[index] = fail('browserUnavailable')
-  } finally { if (browser) await browser.close().catch(() => {}) }
+  } finally {
+    if (browser) await browser.close().catch(() => {})
+    if (reader) await reader.close()
+  }
   return results
 }

@@ -1,3 +1,5 @@
+import {overlayHolds} from './coverage.mjs'
+import {recoverWatchlist} from './watchlist.mjs'
 import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
@@ -101,11 +103,11 @@ export function validate(state,base){
  return true
 }
 // A manual catalog release invalidates the draft data. Carry only the
-// bounded search cursors forward so large catalogs do not restart at A.
+// bounded cursors and subject hints. All lines must be rediscovered and retested.
 export function searchCursors(state){
  const out={}
  const rotation=['seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter']
- for(const key of ['tvBacklogAfter','filmBacklogAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
+ for(const key of ['tvBacklogAfter','filmBacklogAfter','finishAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
  }
@@ -126,7 +128,13 @@ export function restore(root,cache){
   try{
    const saved=read(file)
    if(saved.version===3&&saved.savedAt<=Date.now()&&Date.now()-saved.savedAt<3*86400000){
-    if(saved.base!==fingerprint(base))cursors=searchCursors(saved.state)
+    if(saved.base!==fingerprint(base)){
+     cursors=searchCursors(saved.state)
+     const holds=overlayHolds(saved.state?.overlayHits,Date.now())
+     if(Object.keys(holds).length)cursors.overlayHits=holds
+     const watch=recoverWatchlist(saved.state,base,Date.now())
+     if(watch.round||watch.entries.length)cursors.watchlist=watch
+    }
     else {
      validate(saved.state,base)
      return {base,state:saved.state,warm:true}

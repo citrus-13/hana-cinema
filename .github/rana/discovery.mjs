@@ -1,7 +1,9 @@
+import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
+import {secureJSON} from './charts.mjs'
 import {backlog,missingRow,rememberCount} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
-import {sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
+import {overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
@@ -63,8 +65,24 @@ export function lookup(catalog){
  }
  return {byId,exact,entries}
 }
-export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSubject=subject,wait=delay}={}){
+// Search once per source/keyword, then apply every matching rule separately.
+// Two seasons with the same search term must not overwrite one another.
+export function groupRequests(jobs){
+ const batches=new Map()
+ for(const task of jobs){
+  const key=task.mode==='latest'?'page:'+task.page:'title:'+task.query
+  if(!batches.has(key))batches.set(key,[])
+  batches.get(key).push(task)
+ }
+ return [...batches.values()]
+}
+export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSubject=subject,wait=delay,get=fetcher===fetchFeed?secureJSON:null}={}){
  const idx=lookup(state.catalog)
+ const round=state.watchlist?.round||0
+ const more=await expandWatchlist(state,plan,stats,now,{get,wait})
+ const extras=watchQueries(more,round)
+ const checked=new Map(more.map(x=>[x.id,x]))
+ stats.queriesSaved=0
  const targets=plan.dry?null:backlog(state,now,plan.daily||plan.fill)
  if(targets)Object.assign(stats,{pendingTV:targets.pendingTV,pendingMovies:targets.pendingMovies,backlogScanned:targets.selected})
  stats.sources={}
@@ -126,8 +144,10 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const total=state.episodeTotals?.[x.id]||x.total
   return !x.tv||!total||!/^\d+$/.test(ep.key)||Number(ep.key)<=total
  }
+ const held=overlayHolds(state.overlayHits,now)
+ const retryable=ep=>!held[digest(ep.url)]&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000
  const queuedOK=q=>withinTotal(q.x,q.ep)&&!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
-   (state.failedParts?.[digest(q.ep.url)]||0)<now-86400000
+   retryable(q.ep)
  const queue=new Map((state.queue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
  const seasonScan=seasonsToScan(state,now,plan.dry?1:plan.daily||plan.fill?10:7)
@@ -168,7 +188,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    state.unfinished[x.id]=now+7*86400000
   const order=x.tv&&(!x.localId||row.kind==='综艺')?row.episodes.slice().reverse():row.episodes
   // Only release episodes that actually passed a playback test.
-  const want=order.filter(ep=>(!isShow||!existing||sameNumbering(existing,ep))&&mainPart(row,ep,now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000&&!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
+  const want=order.filter(ep=>(!isShow||!existing||sameNumbering(existing,ep))&&mainPart(row,ep,now)&&retryable(ep)&&!onHold(ep.url)&&!seen.has(ep.url)&&!queue.has(ep.url))
     .filter(ep=>{
       if(!withinTotal(x,ep))return false
       const same=existing?.find(z=>z.key===ep.key)
@@ -200,7 +220,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const score=backlogBonus+(hot&&newPart(ep)?20:0)+(priority(ep)===2?10:priority(ep)===1?4:0)+(!x.film?100:!known.get(x.film.id)?.verified?95:newPart(ep)?85:state.retry[x.id]?80:50)+(x.rank?5:0)+(x.tv&&ep===(isShow?want[0]:row.episodes[0])?4:0)+([22,23,41].includes(p.line)?4:p.line===13?3:p.line===12?2:1)
    const {kind,area,genres,actors,director,title,year,subjectId}=row
    const group=hot&&newPart(ep)?'comedy':lane||(x.tv&&newPart(ep)?(current?'missing':'season'):'general')
-   queue.set(ep.url,{at:now,score,group,x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
+   const reference=checked.get(x.id)
+   const minutes=reference&&reference.year===x.year&&reference.tv===x.tv&&reference.minutes?.length?reference.minutes:null
+   queue.set(ep.url,{at:now,score,group,...(minutes?{minutes}:{}),x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
      row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},
      ep:{key:ep.key,title:safeLabel(ep.title,64),url:ep.url},num:p.line})
    collected++
@@ -224,19 +246,32 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
   for(const x of desired)jobs.push({mode:'search',query:queryFor(x),target:x})
-  for(const task of jobs){
+  for(const [query,watch] of extras)jobs.push({mode:'search',query,watch})
+  const requests=groupRequests(jobs)
+  stats.queriesSaved+=jobs.length-requests.length
+  for(const tasks of requests){
    if(report.errors>=3)break
    const start=Date.now()
    report.requests++
    try{
-    const rows=await fetcher(p,{...task,timeoutMs:7500})
+    const rows=await fetcher(p,{...tasks[0],timeoutMs:7500})
     if(rows.length)report.nonempty++
-    if(task.tracked)searched.add(task.target.id)
-    if(rows.length&&task.mode==='latest')requested.add(p.line)
-    for(const raw of rows){
+    if(rows.length&&tasks[0].mode==='latest')requested.add(p.line)
+    for(const task of tasks)if(task.tracked)searched.add(task.target.id)
+    for(const task of tasks)for(const raw of rows){
      if(paidRelease(raw)||excluded(raw))continue
      const row=['综艺','剧集'].includes(raw.kind)?{...raw,episodes:raw.episodes.filter(e=>mainPart(raw,e,now))}:raw
      if(!acceptable(row,p.line)||task.comedy&&(!comedy(row)||!recent(row,now)))continue
+     if(task.watch){
+      const x=task.watch.get(row.subjectId),version=watchMatch(row,x)
+      if(version){
+       if(x.tv)rememberCount(state,x)
+       const before=collected
+       consider(version,p,x,x.tv?'season':'movie',true)
+       if(collected>before)stats.watch.candidates=(stats.watch.candidates||0)+collected-before
+      }
+      continue
+     }
      if(task.subjects){
       const target=task.subjects.get(row.subjectId)
       const part=missingRow(row,target)
@@ -285,6 +320,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     report.errors++;stats.feedErrors++
     report.reason=error.httpStatus?'HTTP '+error.httpStatus:
      error.message==='Catalog request timed out'?'timeout':'request/parse'
+    if([401,403,418,429].includes(error.httpStatus))break
    }
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }

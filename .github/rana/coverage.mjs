@@ -101,10 +101,20 @@ function roundRobin(queue,limit){
  }
  return ordered
 }
+export function overlayHolds(records,now){
+ return Object.fromEntries(Object.entries(records||{}).filter(([id,at])=>
+  /^[0-9a-f]{64}$/.test(id)&&Number.isSafeInteger(at)&&at>now-14*86400000&&at<=now).slice(-2000))
+}
 export function rememberFailures(state,results,now){
  const cutoff=now-24*3600000
  const failed=Object.entries(state.failedParts||{}).filter(([,at])=>at>cutoff)
- for(const {q,r} of results)if(!r?.ok)failed.push([digest(q.ep.url),now])
+ const held=overlayHolds(state.overlayHits,now)
+ for(const {q,r} of results)if(!r?.ok){
+  const key=digest(q.ep.url)
+  if(r?.overlay===true)held[key]=now
+  if(r?.error!=='screenUnavailable')failed.push([key,now])
+ }
+ state.overlayHits=overlayHolds(held,now)
  state.failedParts=Object.fromEntries(failed.slice(-1500))
 }
 
