@@ -32,18 +32,61 @@ export function compact({catalog,items}){
  }
  return {...catalog,standby}
 }
+// Separate strings that are only needed for person / alias search and details.
+// Column order follows the release, never a sorted or filtered view of the films.
+export function splitCatalog(payload){
+ const columns={},credits={publishedAt:payload.publishedAt}
+ const names=new Set(payload.films.flatMap(f=>Object.keys(f)))
+ for(const name of names){
+  if(['id','title','kind','year'].includes(name))continue
+  assert(!['__proto__','prototype','constructor','publishedAt'].includes(name))
+  const target=['director','actors','alias'].includes(name)?credits:columns
+  target[name]=payload.films.map(f=>{
+   assert.notEqual(f[name],null,'unexpected null in public metadata')
+   return f[name]??null
+  })
+ }
+ const films=payload.films.map(({id,title,kind,year})=>({id,title,kind,year}))
+ return {library:{...payload,films,columns},credits}
+}
+// These numbers are positions within this HTML document only. The canonical
+// catalog, episode files, deep links and local viewing history keep stable IDs.
+export function packReferences(library,extras){
+ const positions=new Map(library.films.map((f,i)=>[f.id,i]))
+ assert.equal(positions.size,library.films.length,'ambiguous catalog order')
+ const ref=id=>positions.get(id)??id
+ const packMap=obj=>Object.entries(obj).map(([k,v])=>[ref(k),v])
+ const result={...library,refs:1}
+ for(const key of ['quiet1080','quietWide','screened1080'])if(result[key])result[key]=result[key].map(ref)
+ for(const key of ['banners','inspectedFilms','uhd'])if(result[key])result[key]=packMap(result[key])
+ if(library.cinema){
+  const c=result.cinema={...library.cinema}
+  if(c.play)c.play=c.play.map(ref)
+  for(const key of ['first','retry','up'])if(c[key])c[key]=packMap(c[key])
+ }
+ if(library.board){
+  const board=result.board={...library.board}
+  for(const [key,rows] of Object.entries(board))if(Array.isArray(rows)){
+   board[key]=rows.map(x=>x.film?.id?{...x,film:{id:ref(x.film.id)}}:x)
+  }
+ }
+ return {library:result,details:{refs:1,publishedAt:library.publishedAt,
+  descriptions:packMap(extras.descriptions),standby:packMap(extras.standby)}}
+}
 export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g
  assert.equal([...html.matchAll(token)].length,1,'unexpected catalog entry')
  const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Europe/Paris',month:'numeric',day:'numeric'}).format(state.catalog.publishedAt)
  const encode=value=>JSON.stringify(value).replaceAll('<','\\u003c')
- const payload=compact(state)
+ let payload=compact(state)
  // Progressive releases put the six featured titles before the app and slow-path data last.
  // Older templates still receive the complete original payload in one element.
  const feature=/<script type="application\/json" id="rana-feature">[^]*?<\/script>/g
  const details=/<script type="application\/json" id="rana-details">[^]*?<\/script>/g
+ const search=/<script type="application\/json" id="rana-credits">[^]*?<\/script>/g
+ const nc=[...html.matchAll(search)].length
  const nf=[...html.matchAll(feature)].length,nd=[...html.matchAll(details)].length
- if(nf||nd){
+ if(nf||nd||nc){
   assert.equal(nf,1,'unexpected feature entry')
   assert.equal(nd,1,'unexpected details entry')
   const picks=['星际穿越','蓝色星球 第二季','请回答1988','盗梦空间','春日','流浪地球2']
@@ -55,9 +98,21 @@ export function refresh(html,state){
    descriptions[f.id]=f.description
    return {...f,description:''}
   })
+  let extras={descriptions,standby:payload.standby}
   html=html.replace(feature,()=>'<script type="application/json" id="rana-feature">'+encode(picks)+'</script>')
-   .replace(details,()=>'<script type="application/json" id="rana-details">'+encode({descriptions,standby:payload.standby})+'</script>')
   delete payload.standby
+  if(nc){
+   assert.equal(nc,1,'unexpected credits entry')
+   const {library,credits}=splitCatalog(payload)
+   payload=library
+   if(html.includes('id="rana-catalog-ready" data-rana-refs="1"')){
+    const packed=packReferences(library,extras)
+    payload=packed.library
+    extras=packed.details
+   }
+   html=html.replace(search,()=>'<script type="application/json" id="rana-credits">'+encode(credits)+'</script>')
+  }
+  html=html.replace(details,()=>'<script type="application/json" id="rana-details">'+encode(extras)+'</script>')
  }
  const json=encode(payload)
  return html.replace(token,()=>'<script type="application/json" id="rana-library" data-date="'+date+'">'+json+'</script>')
