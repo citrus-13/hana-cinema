@@ -2,6 +2,7 @@ import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {readBase,validate} from './state.mjs'
+import {coveredParts} from './coverage.mjs'
 import {flagged,onHold,editionEpisode} from './rules.mjs'
 import assert from 'node:assert/strict'
 
@@ -30,7 +31,17 @@ export function compact({catalog,items}){
   })
   if(eps.length&&eps.every(e=>e.lines.length))standby[f.id]=eps
  }
- return {...catalog,standby}
+ // Episode selectors are persistent navigation keys. Present the actual
+ // number of distinct episodes when one selector spans two numbered parts.
+ const films=catalog.films.map(f=>{
+  const eps=items[f.id]
+  if(f.kind!=='剧集'||!eps||eps.length!==f.episodeCount||!eps.some(e=>coveredParts(e).length>1))return f
+  const keys=eps.flatMap(coveredParts)
+  if(!keys.every(k=>/^[1-9]\d{0,2}$/.test(k)))return f
+  const total=new Set(keys).size
+  return total===f.episodeCount?f:{...f,episodeTotal:total}
+ })
+ return {...catalog,films,standby}
 }
 // Separate strings that are only needed for person / alias search and details.
 // Column order follows the release, never a sorted or filtered view of the films.

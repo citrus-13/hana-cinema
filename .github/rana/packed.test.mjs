@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {foldSeasons,browseCatalog,refresh,splitCatalog,splitPosters} from './lite.mjs'
+import {compact,foldSeasons,browseCatalog,refresh,splitCatalog,splitPosters} from './lite.mjs'
 const template='<script type="application/json" id="rana-feature">[]</script><script type="application/json" id="rana-library" data-date="">{}</script><script type="application/json" id="rana-credits">{}</script><script type="application/json" id="rana-details">{}</script>'
 const films=[
  {id:'abc',title:'星际穿越',year:'2014',kind:'电影',actors:'张<test>',alias:'',director:'A',description:'D',verified:2,failed:false},
@@ -115,4 +115,15 @@ test('Compact only regular solo fallback seasons with fully represented line dat
  assert.deepEqual(doc,saved)
  assert.deepEqual(result.standby,saved.standby.slice(1))
  assert.deepEqual(result.seasons,[[0,'212','线路',999,1920,1080,0,[['https://example.org/1',30,0],['https://example.org/2',30,-1,1920,800,0]]]])
+})
+
+test('Season captions count individual parts without altering saved selector keys',()=>{
+ const record=keys=>keys.map(([key,title])=>({key,title,lines:[]}))
+ const items={a:record([['1-2','第01-02集'],['3','第03集']]),b:record([['1','第01集'],['第0203集','第02-03集']]),c:record([['1','第01集'],['2','第02集']]),d:record([['1-2','第01-02集'],['1','第01集'],['2','第02集']]),e:record([['1','第01集'],['第0203集','第02-04集']])}
+ const state={catalog:{films:Object.keys(items).map(id=>({id,kind:'剧集',episodeCount:items[id].length}))},items}
+ const prior=structuredClone(state)
+ const data=compact(state)
+ assert.deepEqual(data.films.map(f=>f.episodeTotal??f.episodeCount),[3,3,2,2,2])
+ assert.deepEqual(data.films.map(f=>f.episodeCount),[2,2,2,3,2])
+ assert.deepEqual(state,prior)
 })
