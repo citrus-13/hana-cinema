@@ -1,6 +1,6 @@
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
-import {coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -182,9 +182,11 @@ export function resultNew(state,tests,metrics,now){
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
   if(row.kind==='综艺'&&(r?.duration<900||f&&!sameNumbering(state.items[f.id],ep)))continue
-  if(row.kind==='剧集'&&ep.key==='1-2'){
-   if(!/^第0?1[-+至]0?2集$/.test(ep.title)||r?.duration<3600||f&&state.items[f.id].some(e=>['1','2'].includes(e.key)))continue
-  }else if(f&&row.kind==='剧集'&&['1','2'].includes(ep.key)&&state.items[f.id].some(e=>e.key==='1-2'))continue
+  if(row.kind==='剧集'){
+   if(ep.key==='1-2'&&!/^第0?1[-+至]0?2集$/.test(ep.title))continue
+   if(coveredParts(ep).length>1&&r?.duration<3600)continue
+   if(f&&overlapsPair(state.items[f.id],ep))continue
+  }
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
   if(!f){
    if(row.kind==='剧集'&&r.duration<900&&row.genres?.includes('短片'))continue

@@ -52,7 +52,20 @@ const posterPatterns=[
  /^https:\/\/image\.jinyingimg\.com\/cover\/[0-9a-f]{32,64}\.(?:jpe?g|png|webp)$/i,
  /^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i
 ]
-export const poster=s=>typeof s==='string'&&posterPatterns.some(pattern=>pattern.test(s))?s:''
+// Permit only the individually checked portraits on the video host.
+const portraits=new Set([
+ '46814ae16d9f29054541a0b49a941287d8f45d343d90b5b777fdc5f0efe2301d',
+ '0b29920942fd5bd061874c0445b96f62161f09e2ad73216065013914f30d0ecd',
+ '25dda2bc8391a62c8986ca83b2c0281aa2bc9704b11b89dd176dcbb5103265df',
+ '248e5cd807763bb1064ecdee15f7cb353f15b8023494cb83c8ce0b429547c5ca',
+ '6295b5a4170194267396f5e61f84a3a0978961d1402a9da688dd55a88bf83f0b',
+ '5f52b8e0c73dfb2c8c48f393169786523aa83a378968701455ea72b77ab77181',
+ '5f2da36688dcb70ff8e49c0038d4cad0ec4cdc0c52b05fbeb8f2e126e26e09bf',
+ '334088ce5355ff9c9ce326b286c4e77900ea57ad812c2f4aec5a8f5cc2ef092c',
+ '0417546c51bb05bfddacc5c3351b61f7ab536712dd27032091cc5903b7fdbc4b',
+ '251f6fd37f5ea1642bc5b0c4443e439a0e116078c4a4f2d5e38a0d3cf72aba77'])
+const portraitURL=/^https:\/\/mujizybf09\.com\/(?:videos\/\d{6}\/\d{2}\/|poster\/)[a-f0-9]{24}\/poster2\.jpg$/
+export const poster=s=>typeof s==='string'&&(posterPatterns.some(pattern=>pattern.test(s))||portraitURL.test(s)&&portraits.has(digest(s)))?s:''
 const exclude=/预告|解说|花絮|片段|精华版|抢先|枪版|尝鲜|偷拍|试看|影评|插曲|泄露|伴奏|成人片|成人版|里番|无码|情色|伦理|写真集|短剧|漫剧|色情|AV女优|演唱会|高清版TC|(?:^|[\s【[(（-])(?:TC|TS|CAM|HDCAM|HDTC)(?:版|中字|\W|$)|https?:|www\.|微信|加群|下注|赌博|博彩|棋牌|娱乐城|vx[:：]/i
 // Editions rejected during manual review must stay out on rediscovery.
 const rejectedEditions=new Set(['15-4262','8-9704','13-22643','8-39459','13-28054','15-24029','15-16967','15-12684','13-41666'])
@@ -90,7 +103,7 @@ export function toLine(row,ep,num,r,at){
 }
 // Within the same clean HD tier, use the reviewed edition before a latency tie-break.
 function inspectionOrder(a,b){
- if(a.adSignals!==0||b.adSignals!==0||a.width!==1920||b.width!==1920||
+ if(a.adSignals!==0||b.adSignals!==0||!(a.width===b.width&&a.width>=1920&&a.width<=2048)||
     !(a.height>=700&&a.height<=1080&&b.height>=700&&b.height<=1080)||(a.height===1080)!==(b.height===1080))return 0
  return Number(inspected(b))-Number(inspected(a))||
   (inspected(a)&&inspected(b)?Number(a.label?.includes('配音')||false)-Number(b.label?.includes('配音')||false):0)

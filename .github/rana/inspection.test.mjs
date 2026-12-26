@@ -61,3 +61,27 @@ test('Lite includes independent working alternatives for each single feature whe
   assert.equal(hosts(kept),Math.min(kept.length,hosts(eligible)))
  }
 })
+
+test('Equal-width reviewed HD sources retain priority after timing updates',async()=>{
+ const {orderLines}=await import('./rules.mjs')
+ const id=Object.keys(base.catalog.inspectedFilms).find(id=>base.catalog.inspectedFilms[id].height===1080)
+ assert(id)
+ for(const width of [1920,1998,2048]){
+  const main={...base.items[id][0].lines[0],width,ms:6000}
+  const fast={...main,url:main.url+'-other',ms:1,bitrate:9000000}
+  for(const height of [800,1080]){
+   const checked={...main,height},other={...fast,height}
+   assert.equal(orderLines([other,checked])[0],checked)
+   assert.equal(orderLines([checked,other])[0],checked)
+   const uhd={...other,width:3840,height:2160}
+   assert.equal(orderLines([checked,uhd])[0],uhd)
+   assert.equal(orderLines([{...checked,adSignals:2},other])[0],other)
+  }
+ }
+})
+test('Portrait exceptions apply only to the exact approved media URL',async()=>{
+ const {poster}=await import('./rules.mjs')
+ const src='https://mujizybf09.com/poster/6a5c9d38b5f5900a16052b26/poster2.jpg'
+ assert.equal(poster(src),src)
+ for(const u of [src+'?x',src.replace('https','http'),src.replace('.com/','.com.example/'),src.replace(/\/[0-9a-f]{24}\//,'/000000000000000000000000/'),src.replace('poster2.jpg','index.m3u8')])assert.equal(poster(u),'')
+})

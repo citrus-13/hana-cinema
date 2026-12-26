@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {browseCatalog,refresh,splitCatalog,splitPosters} from './lite.mjs'
+import {foldSeasons,browseCatalog,refresh,splitCatalog,splitPosters} from './lite.mjs'
 const template='<script type="application/json" id="rana-feature">[]</script><script type="application/json" id="rana-library" data-date="">{}</script><script type="application/json" id="rana-credits">{}</script><script type="application/json" id="rana-details">{}</script>'
 const films=[
  {id:'abc',title:'星际穿越',year:'2014',kind:'电影',actors:'张<test>',alias:'',director:'A',description:'D',verified:2,failed:false},
@@ -105,4 +105,14 @@ test('The first two pages, chart entries, hero and earlier poster references rem
  assert.equal(library.later,5)
  assert.deepEqual(posters.late,[72,73,74,75,76].map(i=>[i,poster[i]]))
  assert.deepEqual(source,before)
+})
+
+test('Compact only regular solo fallback seasons with fully represented line data',()=>{
+ const ep=(i,edit={})=>({key:String(i),title:'第0'+i+'集',lines:[{provider:'212',label:'线路',url:'https://example.org/'+i,state:'ok',checkedAt:1000-i,ms:30,width:1920,height:1080,bitrate:0,adSignals:0,...edit}]})
+ const a=[ep(1),ep(2,{height:800})]
+ const doc={publishedAt:1100,refs:1,descriptions:[],standby:[[0,a],[1,[ep(1),ep(2,{adSignals:2})]],[2,[ep(1),ep(3)]],[3,[ep(1),ep(2,{extra:true})]],[4,[ep(1)]]]}
+ const saved=structuredClone(doc),result=foldSeasons(doc)
+ assert.deepEqual(doc,saved)
+ assert.deepEqual(result.standby,saved.standby.slice(1))
+ assert.deepEqual(result.seasons,[[0,'212','线路',999,1920,1080,0,[['https://example.org/1',30,0],['https://example.org/2',30,-1,1920,800,0]]]])
 })

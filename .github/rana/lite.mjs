@@ -141,6 +141,31 @@ export function splitPosters(library,art,featured=[]){
  })
  return {library:{...library,columns:{...columns,poster},later:late.length},posters:{refs:1,publishedAt:library.publishedAt,late}}
 }
+// Store a uniform, individually verified season once. Preserve all URLs and
+// per-episode measurements, and leave irregular or multi-source rows untouched.
+export function foldSeasons(details){
+ const standby=[],seasons=[]
+ for(const pair of details.standby){
+  const [index,episodes]=pair
+  const head=episodes[0]?.lines[0]
+  if(!Number.isInteger(index)||episodes.length<2||head?.provider!=='212'||!episodes.every((e,i)=>{
+   const l=e.lines[0]
+   return Object.keys(e).length===3&&e.key===String(i+1)&&e.title==='第'+e.key.padStart(2,'0')+'集'&&
+    e.lines.length===1&&Object.keys(l).length===10&&l.provider===head.provider&&l.label===head.label&&
+    l.state==='ok'&&l.adSignals===0&&typeof l.url==='string'&&l.url.startsWith('https://')&&
+    [l.checkedAt,l.ms,l.width,l.height,l.bitrate].every(Number.isSafeInteger)&&
+    l.checkedAt>0&&l.ms>=0&&l.width>0&&l.height>0&&l.bitrate>=0
+  })){standby.push(pair);continue}
+  const {provider,label,width,height,bitrate,checkedAt}=head
+  const rows=episodes.map(e=>{
+   const l=e.lines[0],entry=[l.url,l.ms,l.checkedAt-checkedAt]
+   if(l.width!==width||l.height!==height||l.bitrate!==bitrate)entry.push(l.width,l.height,l.bitrate)
+   return entry
+  })
+  seasons.push([index,provider,label,checkedAt,width,height,bitrate,rows])
+ }
+ return seasons.length?{...details,standby,seasons}:details
+}
 export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g
  assert.equal([...html.matchAll(token)].length,1,'unexpected catalog entry')
@@ -176,7 +201,7 @@ export function refresh(html,state){
    if(html.includes('id="rana-catalog-ready" data-rana-refs="1"')){
     const packed=packReferences(browseCatalog(library),extras)
     payload=packed.library
-    extras=packed.details
+    extras=html.includes('id="rana-catalog-ready" data-rana-refs="1" data-rana-seasons="1"')?foldSeasons(packed.details):packed.details
     const art=/<script type="application\/json" id="rana-art">[^]*?<\/script>/g
     const na=[...html.matchAll(art)].length
     if(na){

@@ -145,3 +145,38 @@ test('extend selected seasons only with distinct unserved main episodes in numer
  assert.deepEqual(continuations(s,[q(3)],12,now),[])
  assert.deepEqual(continuations(s,[],12,now),[])
 })
+
+test('a double episode cannot overlap either single in either discovery order',()=>{
+ const base={x,row:{...show,kind:'剧集'},num:8}
+ const merged={...base,ep:{...part('pair23'),'key':'第2324集',title:'第23-24集'}}
+ for(const n of ['23','24']){
+  const single={...base,ep:part(n,'第'+n+'集')}
+  for(const [first,second] of [[merged,single],[single,merged]]){
+   const s=state(),m=stats()
+   resultNew(s,[{q:first,r:{...good,duration:5000}}],m,now)
+   assert.deepEqual(pick([second],1,s),[])
+   resultNew(s,[{q:second,r:{...good,duration:5000}}],m,now)
+   assert.deepEqual(s.items[s.catalog.films[0].id].map(e=>e.key),[first.ep.key])
+   assert.equal(m.newLines,1)
+  }
+ }
+ const s=state(),m=stats()
+ resultNew(s,[{q:merged,r:good}],m,now)
+ assert.equal(m.added,0)
+ const backup={...merged,ep:{...merged.ep,url:part('alternative').url}}
+ resultNew(s,[merged,backup].map(q=>({q,r:{...good,duration:5000}})),m,now)
+ assert.equal(m.newLines,2)
+ assert.equal(m.newParts,1)
+})
+test('consecutive merged episode keys sort by the first real episode and count both parts',async()=>{
+ const {orderParts,coveredParts}=await import('./coverage.mjs')
+ const eps=[part('11'),{...part('pair'),key:'第0910集',title:'第09-10集'},part('8')]
+ orderParts({...show,kind:'剧集'},eps,now)
+ assert.deepEqual(eps.flatMap(coveredParts),['8','9','10','11'])
+ assert.deepEqual(coveredParts({key:'第0911集',title:'第09-11集'}),['第0911集'])
+ const s=state(),m=stats()
+ const ordered=[part('1','第01集'),{...part('second'),key:'第0203集',title:'第02-03集'},part('4','第04集')]
+ resultNew(s,ordered.map(ep=>({q:{x,row:{...show,kind:'剧集'},num:8,ep},r:{...good,duration:5000}})),m,now)
+ assert.equal(m.newParts,3)
+ assert.equal(coveragePlan(s,now).gaps,0)
+})

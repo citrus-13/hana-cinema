@@ -33,12 +33,29 @@ export function rotateById(state,key,list,n){
  Object.assign(state,positions)
  return selected
 }
+// A few existing seasons use a single playable file for two consecutive
+// episodes. Keep the saved key (and watch history) intact for these files.
+export function coveredParts(ep){
+ if(ep.key==='1-2')return ['1','2']
+ const m=String(ep.title||'').normalize('NFKC').trim().match(/^第(0*\d{1,3})[-+至](0*\d{1,3})集$/)
+ if(!m||ep.key!=='第'+m[1]+m[2]+'集'||+m[1]<1||+m[2]!==+m[1]+1)return [ep.key]
+ return [String(+m[1]),String(+m[2])]
+}
+// Keep one selector per episode even when other sources split or merge parts.
+export function overlapsPair(entries,ep){
+ const incoming=coveredParts(ep)
+ return entries.some(e=>{
+  if(e.key===ep.key)return false
+  if(incoming.length===1&&e.key!=='1-2'&&!e.key.startsWith('第'))return false
+  return coveredParts(e).some(key=>incoming.includes(key))
+ })
+}
 export function coveragePlan(state,now,large=false){
  const list=state.catalog.films.filter(f=>!f.credit&&f.doubanId&&f.year&&!excluded(f)&&!paidRelease(f))
  const series=list.filter(f=>f.kind==='剧集'||f.episodeCount>1&&['动漫','纪录片','综艺'].includes(f.kind))
  const hot=list.filter(f=>comedy(f)&&recent(f,now))
  const holes=series.filter(f=>{
-  const nums=state.items[f.id].flatMap(e=>e.key==='1-2'?['1','2']:[e.key]).filter(k=>/^[1-9]\d{0,2}$/.test(k)).map(Number)
+  const nums=state.items[f.id].flatMap(coveredParts).filter(k=>/^[1-9]\d{0,2}$/.test(k)).map(Number)
   return f.kind==='剧集'&&nums.length&&Math.max(...nums)>nums.length
  })
  const gaps=series.filter(f=>{
@@ -94,7 +111,7 @@ export function rememberFailures(state,results,now){
 const partOrder={上:'1',中:'2',下:'3'}
 const ordinal=key=>key.replace(/([上中下])$/,(_,part)=>'-'+partOrder[part])
 export function compareParts(a,b){
- return ordinal(a.key).localeCompare(ordinal(b.key),'zh-Hans',{numeric:true})
+ return ordinal(coveredParts(a)[0]).localeCompare(ordinal(coveredParts(b)[0]),'zh-Hans',{numeric:true})
 }
 export function orderParts(film,eps,now){
  eps.sort((a,b)=>film.kind==='综艺'
@@ -116,6 +133,7 @@ export function coverageIndex(state){
   const film=films.get(q.x.id)
   const episodes=film&&state.items[film.id]
   const part=episodes?.find(e=>e.key===q.ep.key)||(!q.x.tv&&episodes?.length===1?episodes[0]:null)
+  if(!part&&film?.kind==='剧集'&&episodes&&overlapsPair(episodes,q.ep))return {tier:2,featured:false,overlap:true}
   const count=state.catalog.cinema?.retry?.[film?.id]?0:part?.lines.filter(l=>l.state==='ok'&&!onHold(l.url)).length||0
   return {tier:Math.min(count,2),featured:!q.x.tv&&featured.has(q.x.id)}
  }
@@ -126,7 +144,8 @@ export function pick(queue,limit,state){
  const pools=[[],[],[]]
  const original=new Map()
  for(const q of queue){
-  const {tier,featured}=classify(q)
+  const {tier,featured,overlap}=classify(q)
+  if(overlap)continue
   const candidate=featured?{...q,group:'premiere'}:q
   original.set(candidate,q)
   pools[tier].push(candidate)

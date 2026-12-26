@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs'
 import {norm} from './rules.mjs'
 import {excluded} from './selection.mjs'
-import {playable,mainPart,paidRelease} from './coverage.mjs'
+import {playable,mainPart,paidRelease,coveredParts} from './coverage.mjs'
 import {overseas} from './series-priority.mjs'
 import {identifySeason} from './season-backfill.mjs'
 
@@ -29,14 +29,7 @@ function rotate(state,cursor,list,n){
  if(batch.length)state[cursor]=batch.at(-1).id
  return batch
 }
-// A few existing seasons use a single playable file for two consecutive
-// episodes. Keep the saved key (and watch history) intact for these files.
-export function coveredParts(ep){
- if(ep.key==='1-2')return ['1','2']
- const m=String(ep.title||'').normalize('NFKC').trim().match(/^第(0*\d{1,3})[-+至](0*\d{1,3})集$/)
- if(!m||ep.key!=='第'+m[1]+m[2]+'集'||+m[1]<1||+m[2]!==+m[1]+1)return [ep.key]
- return [String(+m[1]),String(+m[2])]
-}
+export {coveredParts}
 export function backlog(state,now,large){
  const library=new Map(state.catalog.films.filter(f=>f.doubanId).map(f=>[f.doubanId,f]))
  const targets=new Map(seeds.map(x=>[x.id,x]))
