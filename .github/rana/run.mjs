@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url'
 import {reviewedFile,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
+import {expectedRuntime} from './backlog.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
 const trustedProviders=new Set(['10','19','212',...providers.map(p=>String(p.line))])
@@ -167,6 +168,7 @@ export function resultNew(state,tests,metrics,now){
   if(paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   const track=state.catalog.cinema?.tracks?.[x.id]
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
+  if(!expectedRuntime(x,r?.duration))continue
   if(track?.minutes&&!x.tv&&Math.abs(r.duration-track.minutes*60)>Math.max(300,track.minutes*6))continue
   let f=byId.get(x.id)
   if(x.localId){

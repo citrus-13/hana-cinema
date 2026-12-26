@@ -47,6 +47,7 @@ export const mediaOK=(s,p)=>{
  }catch{return false}
 }
 const posterPatterns=[
+ /^https:\/\/static\.tvmaze\.com\/uploads\/images\/medium_portrait\/[0-9]{1,6}\/[0-9]{1,10}\.jpg$/,
  /^https:\/\/(?:img\.bdzyimg1\.com|www\.mdzypic\.com)\/upload\/vod\/\d{8}-\d{1,2}\/[a-f0-9]{32}\.jpg$/i,
  /^https:\/\/image\.jinyingimg\.com\/cover\/[0-9a-f]{32,64}\.(?:jpe?g|png|webp)$/i,
  /^https:\/\/(?:img\d*\.doubanio\.com|ynztctv\.com|tu\.iqiyizyimg\.com|pic\.ry-pic\.com|ps\.ryzypics\.com|ry-pic\.com|www\.imgzy360\.com:7788|web\.feifeiacc\.vip)\/[a-zA-Z0-9._/-]+\.(?:jpe?g|png|webp)$/i

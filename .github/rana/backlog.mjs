@@ -8,6 +8,16 @@ import {identifySeason} from './season-backfill.mjs'
 // Verified subject metadata only. Every visit must obtain fresh source rows.
 const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
 const countOK=n=>Number.isInteger(n)&&n>0&&n<=400
+const runtimes=new Map(seeds.filter(x=>x.minutes).map(x=>[x.id,x]))
+// Bound checks to curated subject IDs. Network success alone can describe
+// trailers, clips and truncated encodes. Allow long premieres and finales.
+export function expectedRuntime(x,seconds){
+ const ref=runtimes.get(x.id)
+ if(!ref||ref.year!==x.year||ref.tv!==x.tv)return true
+ if(!Number.isFinite(seconds)||seconds<=0)return false
+ if(ref.tv)return seconds>=Math.max(900,ref.minutes*36)
+ return [ref.minutes,...(ref.otherMinutes||[])].some(n=>Math.abs(n*60-seconds)<=Math.max(180,n*3.3))
+}
 export function rememberCount(state,x){
  if(!x?.tv||!/^\d{5,10}$/.test(x.id)||!countOK(x.total))return
  state.episodeTotals??={}
@@ -18,6 +28,14 @@ function rotate(state,cursor,list,n){
  const batch=list.slice(index+1).concat(list.slice(0,index+1)).filter(t=>!t.done).slice(0,n)
  if(batch.length)state[cursor]=batch.at(-1).id
  return batch
+}
+// A few existing seasons use a single playable file for two consecutive
+// episodes. Keep the saved key (and watch history) intact for these files.
+export function coveredParts(ep){
+ if(ep.key==='1-2')return ['1','2']
+ const m=String(ep.title||'').normalize('NFKC').trim().match(/^第(0*\d{1,3})[-+至](0*\d{1,3})集$/)
+ if(!m||ep.key!=='第'+m[1]+m[2]+'集'||+m[1]<1||+m[2]!==+m[1]+1)return [ep.key]
+ return [String(+m[1]),String(+m[2])]
 }
 export function backlog(state,now,large){
  const library=new Map(state.catalog.films.filter(f=>f.doubanId).map(f=>[f.doubanId,f]))
@@ -32,10 +50,11 @@ export function backlog(state,now,large){
   if(excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
     ||x.premiere&&Date.parse(x.premiere)>now||f&&(x.year!==f.year||norm(f.title)!==norm(x.title)))continue
   const eps=f?state.items[f.id]:[]
-  const keys=new Set(eps.filter(e=>mainPart(f,e,now)&&playable(e)).flatMap(e=>e.key==='1-2'?['1','2']:[e.key]))
+  const keys=new Set(eps.filter(e=>mainPart(f,e,now)&&playable(e)).flatMap(coveredParts))
   const total=state.episodeTotals?.[x.id]||x.total
   const done=x.tv?countOK(total)&&Array.from({length:total},(_,i)=>String(i+1)).every(k=>keys.has(k)):keys.size>0
   const target={...x,total,keys,done,...(f?{film:{id:f.id}}:{})}
+  if(x.tv&&f?.actors&&!target.cast)target.cast=f.actors.split(/[,，/、|]/u)
   if(x.tv)shows.push(target)
   else films.push(target)
  }
@@ -50,6 +69,25 @@ export function backlog(state,now,large){
  return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:selected.length}
 }
 
+// A feed can omit "第一季" on the original release. Require the complete
+// season, an exact subject and year, and at least two matching cast credits.
+function originalSeason(row,x,season){
+ if(season?.number!==1||norm(row.title)!==season.key||!countOK(x.total)||x.total<2||
+   row.episodes.length!==x.total||!Array.isArray(x.cast))return false
+ const names=new Set(String(row.actors||'').split(/[,，/、|]/u).map(norm))
+ const shared=new Set(x.cast.map(norm).filter(n=>n.length>=2&&!/^(未知|不详|暂无|佚名|演员)$/.test(n)&&names.has(n)))
+ const parts=new Set(row.episodes.map(e=>e.key))
+ return shared.size>=2&&Array.from({length:x.total},(_,i)=>String(i+1)).every(k=>parts.has(k))
+}
+export function numberedEpisode(ep,total){
+ if(!/^[1-9]\d{0,2}$/.test(ep.key))return false
+ const name=String(ep.title||'').normalize('NFKC').replace(/\s/g,'')
+ if(/^(?:第)?\d+(?:集|话)?[-+至~—](?:第)?\d+/.test(name))return false
+ const label=name.match(/^第?0*(\d+)(?:集|话|期)?(已完结|完结|大结局)?(?:[:：].*)?$/)
+ if(label&&Number(label[1])!==Number(ep.key))return false
+ if(label?.[2]&&(!countOK(total)||Number(ep.key)!==total))return false
+ return !countOK(total)||Number(ep.key)<=total
+}
 export function missingRow(row,x){
  if(!x||!row.subjectId||row.subjectId!==x.id||row.year!==x.year)return
  if(!x.tv){
@@ -58,8 +96,8 @@ export function missingRow(row,x){
  }
  if(row.kind!=='剧集')return
  const a=identifySeason(row.title),b=identifySeason(x.title)
- if(b&&(a?.number!==b.number||a.key!==b.key))return
- const episodes=row.episodes.filter(e=>/^[1-9]\d{0,2}$/.test(e.key)&&!x.keys.has(e.key)&&
-   (!countOK(x.total)||Number(e.key)<=x.total)&&!/[0-9]\s*[-+至]\s*[0-9]/.test(e.title))
- return episodes.length?{...row,episodes}:null
+ const original=!a&&originalSeason(row,x,b)
+ if(b&&!original&&(a?.number!==b.number||a.key!==b.key))return
+ const episodes=row.episodes.filter(e=>numberedEpisode(e,x.total)&&!x.keys.has(e.key))
+ return episodes.length?{...row,...(original?{title:x.title}:{}),episodes}:null
 }
