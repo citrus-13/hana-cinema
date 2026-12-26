@@ -49,6 +49,24 @@ export function splitCatalog(payload){
  const films=payload.films.map(({id,title,kind,year})=>({id,title,kind,year}))
  return {library:{...payload,films,columns},credits}
 }
+// External lookup data stays in catalog.json for the maintenance task. The
+// public release calendar only reads these five values from each track.
+export function browseCatalog(library){
+ const result={...library}
+ const {subjectId,doubanId}=library.columns
+ if(subjectId&&doubanId){
+  // The next-season module falls back to doubanId. Keep distinct legacy IDs.
+  const distinct=subjectId.map((id,i)=>id===doubanId[i]?null:id)
+  result.columns={...library.columns,subjectId:distinct}
+ }
+ if(library.cinema?.tracks){
+  const {first,up,soon,play,tracks}=library.cinema
+  const visible=Object.entries(tracks).map(([id,{languages,audio,date,digital,rate}])=>
+   [id,{languages,audio,date,digital,rate}])
+  result.cinema={first,up,soon,play,tracks:Object.fromEntries(visible)}
+ }
+ return result
+}
 // These numbers are positions within this HTML document only. The canonical
 // catalog, episode files, deep links and local viewing history keep stable IDs.
 export function packReferences(library,extras){
@@ -72,6 +90,56 @@ export function packReferences(library,extras){
  }
  return {library:result,details:{refs:1,publishedAt:library.publishedAt,
   descriptions:packMap(extras.descriptions),standby:packMap(extras.standby)}}
+}
+// The first grid needs its own covers, rankings and quality filters. Alternate
+// artwork and per-stream warnings have a separate, revision-matched milestone.
+export function splitArtwork(library){
+ const fallback={},board={...library.board}
+ const indexes=new Map()
+ for(const [index,url] of (library.columns?.poster||[]).entries())if(url)indexes.set(url,index)
+ for(const [tab,rows] of Object.entries(board))if(Array.isArray(rows)){
+  const used=[]
+  board[tab]=rows.map(({posters,...entry},i)=>{
+   if(posters!==undefined){
+    assert(Array.isArray(posters)&&posters.every(url=>typeof url==='string'))
+    used.push([i,entry.id,...posters.map(url=>indexes.get(url)??url)])
+   }
+   return entry
+  })
+  if(used.length)fallback[tab]=used
+ }
+ const art={refs:1,publishedAt:library.publishedAt,fallback,banners:library.banners||[]}
+ return {library:{...library,board,banners:[],art:1},art}
+}
+// Offscreen covers follow the grid and the charts in the same response.
+// Keep the original URL for any poster referenced by the earlier artwork block.
+export function splitPosters(library,art,featured=[]){
+ const first=new Set(featured.map(f=>f.id))
+ const keep=new Set()
+ for(const rows of Object.values(library.board))if(Array.isArray(rows)){
+  for(const entry of rows)if(entry.film)keep.add(entry.film.id)
+ }
+ for(const rows of Object.values(art.fallback))for(const [, , ...refs] of rows){
+  for(const ref of refs)if(Number.isInteger(ref))keep.add(ref)
+ }
+ const columns=library.columns
+ const recent=library.films.map((_,i)=>i).sort((a,b)=>(columns.updated?.[b]||0)-(columns.updated?.[a]||0))
+ for(const index of recent.slice(0,72))keep.add(index)
+ const count=new Map()
+ for(const i of recent){
+  const film=library.films[i],n=count.get(film.kind)||0
+  if(n<24||first.has(film.id)||columns.credit?.[i]||columns.tvTopRank?.[i]<=30&&columns.tvTopRank[i]||
+     columns.docRank?.[i]<=30&&columns.docRank[i])keep.add(i)
+  count.set(film.kind,n+1)
+ }
+ const late=[]
+ const poster=(columns.poster||library.films.map(()=>null)).map((url,i)=>{
+  if(keep.has(i)||!url)return url
+  assert(typeof url==='string'&&url.startsWith('https://'))
+  late.push([i,url])
+  return null
+ })
+ return {library:{...library,columns:{...columns,poster},later:late.length},posters:{refs:1,publishedAt:library.publishedAt,late}}
 }
 export function refresh(html,state){
  const token=/<script type="application\/json" id="rana-library" data-date="[^"]*">([^]*?)<\/script>/g
@@ -106,9 +174,25 @@ export function refresh(html,state){
    const {library,credits}=splitCatalog(payload)
    payload=library
    if(html.includes('id="rana-catalog-ready" data-rana-refs="1"')){
-    const packed=packReferences(library,extras)
+    const packed=packReferences(browseCatalog(library),extras)
     payload=packed.library
     extras=packed.details
+    const art=/<script type="application\/json" id="rana-art">[^]*?<\/script>/g
+    const na=[...html.matchAll(art)].length
+    if(na){
+     assert.equal(na,1,'unexpected artwork entry')
+     const split=splitArtwork(payload)
+     payload=split.library
+     const posters=/<script type="application\/json" id="rana-posters">[^]*?<\/script>/g
+     const np=[...html.matchAll(posters)].length
+     if(np){
+      assert.equal(np,1,'unexpected poster entry')
+      const layers=splitPosters(payload,split.art,picks)
+      payload=layers.library
+      html=html.replace(posters,()=>'<script type="application/json" id="rana-posters">'+encode(layers.posters)+'</script>')
+     }
+     html=html.replace(art,()=>'<script type="application/json" id="rana-art">'+encode(split.art)+'</script>')
+    }
    }
    html=html.replace(search,()=>'<script type="application/json" id="rana-credits">'+encode(credits)+'</script>')
   }

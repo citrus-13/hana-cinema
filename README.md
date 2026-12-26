@@ -23,6 +23,12 @@
 - 「裁掉顶部」保留原始比例和画面下沿。「遮挡」用黑色覆盖选区。「关闭」显示原始画面。
 - 这些处理只在浏览器内进行。位置和模式按作品和来源保存在本机。全屏时请用「网页全屏」，系统播放器和画中画可能只显示原画。
 
+## 资料来源
+
+- 片名、榜单与评分优先使用[豆瓣电影](https://movie.douban.com/)的对应条目。部分未上榜的往季资料和分数参考 [punk2898 整理的历史评分索引](https://github.com/punk2898/netflix-douban-ratings-extension#数据来源与重建)。该索引标注的原始数据为 [qundao/data-douban-movies](https://huggingface.co/datasets/qundao/data-douban-movies)，快照约为 2025 年 8 月。Rana 按作品编号、上映年份与季号筛选并整理了其中一部分。相应数据沿用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。历史分数可能与实时评分不同。
+- 部分剧集的原名、首播日期、季集编号及单集时长参考 [TVmaze](https://www.tvmaze.com/)，按季整理，相关元数据沿用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。[Wikidata](https://www.wikidata.org/) 的结构化数据用于核对不同语种的片名、作品编号和片长。
+- 以上许可各自适用于相应的数据。海报、影片及外部播放服务由各自的提供方管理。画面抽查只覆盖选定的时间点，未发现横幅也无法排除其他时间出现广告。
+
 ## 片库筛选
 
 Rana 不收录已知豆瓣评分低于 5.0 分的作品，5.0 分保留。暂无评分的作品可以收录，评分缺失不会按零分处理。榜单保留豆瓣原始名次，筛除作品后可出现名次间隔。
