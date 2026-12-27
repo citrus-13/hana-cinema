@@ -107,7 +107,7 @@ export function validate(state,base){
 export function searchCursors(state){
  const out={}
  const rotation=['seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter']
- for(const key of ['tvBacklogAfter','filmBacklogAfter','finishAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
+ for(const key of ['tvBacklogAfter','filmBacklogAfter','finishAfter','qualityAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
  }

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs'
-import {norm} from './rules.mjs'
+import {norm,onHold,quietHD,reviewedFallback} from './rules.mjs'
 import {excluded} from './selection.mjs'
 import {playable,mainPart,paidRelease,coveredParts} from './coverage.mjs'
 import {overseas} from './series-priority.mjs'
@@ -8,13 +8,20 @@ import {identifySeason} from './season-backfill.mjs'
 // Verified subject metadata only. Every visit must obtain fresh source rows.
 const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
 const countOK=n=>Number.isInteger(n)&&n>0&&n<=400
-const runtimes=new Map(seeds.filter(x=>x.minutes).map(x=>[x.id,x]))
+const runtimes=new Map(seeds.filter(x=>x.minutes||x.partMinutes).map(x=>[x.id,x]))
 // Bound checks to curated subject IDs. Network success alone can describe
 // trailers, clips and truncated encodes. Allow long premieres and finales.
-export function expectedRuntime(x,seconds){
+export function expectedRuntime(x,seconds,key){
  const ref=runtimes.get(x.id)
  if(!ref||ref.year!==x.year||ref.tv!==x.tv)return true
  if(!Number.isFinite(seconds)||seconds<=0)return false
+ // For known complete seasons, compare the numbered episode with its
+ // reference cut. This also protects extended finales after a cache reset.
+ if(ref.tv&&ref.partMinutes){
+  if(!/^[1-9]\d{0,2}$/.test(key))return false
+  const minutes=ref.partMinutes[Number(key)-1]
+  return Number.isInteger(minutes)&&Math.abs(seconds-minutes*60)<=Math.max(180,minutes*5)
+ }
  if(ref.tv)return seconds>=Math.max(900,ref.minutes*36)
  return [ref.minutes,...(ref.otherMinutes||[])].some(n=>Math.abs(n*60-seconds)<=Math.max(180,n*3.3))
 }
@@ -37,17 +44,23 @@ export function backlog(state,now,large){
   if(!targets.has(id)&&overseas(f)&&countOK(state.episodeTotals?.[id]))
    targets.set(id,{id,title:f.title,year:f.year,rate:f.rating,tv:true})
  }
- const shows=[],films=[]
+ const shows=[],films=[],upgrades=[]
  for(const x of targets.values()){
   const f=library.get(x.id)
   if(excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
     ||x.premiere&&Date.parse(x.premiere)>now||f&&(x.year!==f.year||norm(f.title)!==norm(x.title)))continue
   const eps=f?state.items[f.id]:[]
-  const keys=new Set(eps.filter(e=>mainPart(f,e,now)&&playable(e)).flatMap(coveredParts))
+  const parts=eps.filter(e=>mainPart(f,e,now))
+  const keys=new Set(parts.filter(e=>playable(e)||x.preferHD&&e.lines.some(l=>reviewedFallback(f,e,l))).flatMap(coveredParts))
   const total=state.episodeTotals?.[x.id]||x.total
   const done=x.tv?countOK(total)&&Array.from({length:total},(_,i)=>String(i+1)).every(k=>keys.has(k)):keys.size>0
   const target={...x,total,keys,done,...(f?{film:{id:f.id}}:{})}
   if(x.tv&&f?.actors&&!target.cast)target.cast=f.actors.split(/[,，/、|]/u)
+  if(x.tv&&x.preferHD&&f&&done){
+   const ready=new Set(parts.filter(e=>e.lines.some(l=>quietHD(f,l)&&!onHold(l.url))).flatMap(coveredParts))
+   const complete=Array.from({length:total},(_,i)=>String(i+1)).every(k=>ready.has(k))
+   upgrades.push({...target,keys:ready,done:complete})
+  }
   if(x.tv)shows.push(target)
   else films.push(target)
  }
@@ -61,6 +74,15 @@ export function backlog(state,now,large){
  const queries=new Map(selected.map(x=>[term(x),new Map()]))
  for(const x of [...shows,...films]){
   if(!x.done)queries.get(term(x))?.set(x.id,x)
+ }
+ // Leave the missing-episode rotation intact. In larger batches, revisit at
+ // most one complete season and skip the parts that already pass the HD check.
+ if(large){
+  for(const x of rotate(state,'qualityAfter',upgrades,1)){
+   const query=term(x)
+   if(!queries.has(query))queries.set(query,new Map())
+   queries.get(query).set(x.id,x)
+  }
  }
  const count=[...queries.values()].reduce((n,m)=>n+m.size,0)
  return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:count}
@@ -99,6 +121,15 @@ export function missingRow(row,x){
  }
  if(row.kind!=='剧集')return
  const a=identifySeason(row.title),b=identifySeason(x.title)
+ // A catalog may append first season to an unsuffixed official title.
+ // Accept only a named edition with matching actors and every numbered part.
+ if(x.preferHD&&x.alias&&!b&&a){
+  if(norm(row.title)!==norm(x.alias)||a.number!==1||a.key!==norm(x.title))return
+  if(!countOK(x.total)||row.episodes.length!==x.total||!twoCredits(row,x))return
+  const numbers=new Set(row.episodes.filter(e=>numberedEpisode(e,x.total)).map(e=>e.key))
+  if(numbers.size!==x.total)return
+  row={...row,title:x.title}
+ }
  const original=!a&&originalSeason(row,x,b)
  if(b&&!original&&(a?.number!==b.number||a.key!==b.key))return
  const episodes=row.episodes.filter(e=>numberedEpisode(e,x.total)&&!x.keys.has(e.key))

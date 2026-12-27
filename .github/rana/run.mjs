@@ -5,7 +5,7 @@ import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {reviewedFile,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {durationMatches,alternatives,candidatePassed,preferMeasured} from './alternatives.mjs'
@@ -47,7 +47,8 @@ export function regular(state,job,now){
    const gap=(hot||film.kind==='剧集')&&!ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))
    let candidate
    for(const l of ep.lines){
-    if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider)||onHold(l.url))continue
+    if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
+    if(onHold(l.url)&&!reviewedFallback(film,ep,l))continue
     const age=now-(state.misses[digest(l.url)]?.stamp||l.checkedAt||0)
     if(l.width>=3840&&l.height>=1500){
      if(job.dry||age>=12*3600000)priority.push({film,ep,l,age})

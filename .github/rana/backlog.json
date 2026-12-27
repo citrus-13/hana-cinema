@@ -1,6 +1,10 @@
 [
-  {"id":"38242628","title":"谜藏真相","year":"2026","rate":"","tv":true,"total":8,"premiere":"2026-12-17"},
-  {"id":"36806761","title":"头条背后：琼贝妮·拉姆齐谋杀案","year":"2026","rate":"6.7","tv":true,"total":6,"premiere":"2026-12-10"},
+  {"id":"37345248","title":"最后一案","year":"2026","rate":"6.2","tv":true,"total":4,"premiere":"2026-09-25","preferHD":true,"partMinutes":[57,35,42,48]},
+  {"id":"38242628","title":"谜藏真相","year":"2026","rate":"","tv":true,"total":8,"premiere":"2026-12-17","preferHD":true,"partMinutes":[50,50,45,37,46,46,47,52]},
+  {"id":"36806761","title":"头条背后：琼贝妮·拉姆齐谋杀案","year":"2026","rate":"6.7","tv":true,"total":6,"premiere":"2026-12-10","preferHD":true,"partMinutes":[46,56,54,53,50,73]},
+  {"id":"27025122","title":"我知道你是谁","year":"2017","rate":"7.9","tv":true,"total":16,"premiere":"2017-01-16","preferHD":true,"alias":"我知道你是谁第一季","cast":["弗朗西斯科·加里多","艾妲·弗尔奇","布兰卡·波蒂略","安东尼奥·德琴特"],"partMinutes":[70,69,69,79,74,76,69,69,80,79,75,81,76,81,89,104]},
+  {"id":"37068312","title":"不速之客","year":"2025","rate":"5.9","tv":true,"total":4,"premiere":"2025-09-01","preferHD":true,"partMinutes":[58,58,58,58]},
+  {"id":"37458363","title":"引客入室","year":"2025","rate":"","tv":true,"total":20,"premiere":"2025-09-24","preferHD":true,"partMinutes":[50,40,41,39,44,40,40,46,45,45,39,41,39,36,41,42,44,53,35,35]},
   {"id":"37172392","title":"好搭档2","year":"2026","rate":"7.8","tv":true,"total":16,"premiere":"2026-11-20"},
   {"id":"37360976","title":"黄蜂 第四季","year":"2026","rate":"","tv":true,"total":10,"premiere":"2026-11-20"},
   {"id":"37381430","title":"弗里斯科之王","year":"2026","rate":"","tv":true,"total":8,"premiere":"2026-12-18"},

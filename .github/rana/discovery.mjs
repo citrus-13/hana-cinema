@@ -193,7 +193,10 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
       if(!withinTotal(x,ep))return false
       const same=existing?.find(z=>z.key===ep.key)
       if(!same)return !x.localId
-      return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&!state.retry[x.id]&&!state.catalog.cinema?.retry?.[x.film?.id])
+      // A replacement may have the same provider but a new playlist. The URL
+      // deduplication above still excludes every link already in the catalog.
+      const upgrade=fromBacklog&&x.preferHD&&current&&row.subjectId===x.id
+      return !same.lines.some(l=>l.provider===String(p.line)&&l.state==='ok'&&(!upgrade||quietHD(current,l))&&!state.retry[x.id]&&!state.catalog.cinema?.retry?.[x.film?.id])
     })
   if(!want.length)return
   const newPart=ep=>!existing?.some(e=>e.key===ep.key&&

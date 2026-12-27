@@ -8,7 +8,7 @@ import {overseas} from './series-priority.mjs'
 const part=q=>q.x.id+'|'+q.ep.key
 const adFreeHD=r=>r?.adSignals===0&&r.width>=1920&&r.height>=700
 export function durationMatches(q,seconds){
- if(!expectedRuntime(q.x,seconds))return false
+ if(!expectedRuntime(q.x,seconds,q.ep.key))return false
  if(q.minutes===undefined)return true
  if(!Array.isArray(q.minutes)||!q.minutes.length||q.minutes.length>4||!Number.isFinite(seconds))return false
  return q.minutes.some(m=>{
