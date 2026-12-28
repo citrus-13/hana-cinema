@@ -7,6 +7,17 @@ import {identifySeason} from './season-backfill.mjs'
 
 // Verified subject metadata only. Every visit must obtain fresh source rows.
 const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
+// A reviewed, temporary edition can be playable while still needing an upgrade.
+const movies=new Map(seeds.filter(x=>!x.tv&&x.preferHD&&x.queries?.length).map(x=>[x.id,x]))
+export const watchedMovie=id=>movies.get(id)
+export function movieEdition(row,x){
+ const seed=watchedMovie(x.id)
+ if(!seed)return row
+ if(x.tv||x.year!==seed.year||row.year!==seed.year||row.subjectId!==seed.id||
+    !['电影','动漫'].includes(row.kind)||row.episodes?.length!==1||
+    ![seed.title,...seed.aliases].some(t=>norm(t)===norm(row.title)))return
+ return {...row,title:seed.title,kind:'电影',episodes:[{...row.episodes[0],key:'1'}]}
+}
 const countOK=n=>Number.isInteger(n)&&n>0&&n<=400
 const runtimes=new Map(seeds.filter(x=>x.minutes||x.partMinutes).map(x=>[x.id,x]))
 // Bound checks to curated subject IDs. Network success alone can describe
@@ -44,7 +55,7 @@ export function backlog(state,now,large){
   if(!targets.has(id)&&overseas(f)&&countOK(state.episodeTotals?.[id]))
    targets.set(id,{id,title:f.title,year:f.year,rate:f.rating,tv:true})
  }
- const shows=[],films=[],upgrades=[]
+ const shows=[],films=[],upgrades=[],editions=[]
  for(const x of targets.values()){
   const f=library.get(x.id)
   if(excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
@@ -61,6 +72,8 @@ export function backlog(state,now,large){
    const complete=Array.from({length:total},(_,i)=>String(i+1)).every(k=>ready.has(k))
    upgrades.push({...target,keys:ready,done:complete})
   }
+  if(f&&watchedMovie(x.id)&&!parts.some(e=>e.lines.some(l=>quietHD(f,l)&&!onHold(l.url))))
+   editions.push(target)
   if(x.tv)shows.push(target)
   else films.push(target)
  }
@@ -83,6 +96,13 @@ export function backlog(state,now,large){
    if(!queries.has(query))queries.set(query,new Map())
    queries.get(query).set(x.id,x)
   }
+ }
+ // Rotate translated searches independently so a temporary line never closes the search.
+ for(const x of editions){
+  const query=x.queries[(x.queries.indexOf(state.movieQualityAfter)+1)%x.queries.length]
+  state.movieQualityAfter=query
+  if(!queries.has(query))queries.set(query,new Map())
+  queries.get(query).set(x.id,x)
  }
  const count=[...queries.values()].reduce((n,m)=>n+m.size,0)
  return {queries,pendingTV:shows.filter(x=>!x.done).length,pendingMovies:films.filter(x=>!x.done).length,selected:count}

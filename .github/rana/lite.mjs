@@ -2,6 +2,7 @@ import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {readBase,validate} from './state.mjs'
+import {watchedMovie} from './backlog.mjs'
 import {coveredParts} from './coverage.mjs'
 import {flagged,onHold,editionEpisode,reviewedFallback} from './rules.mjs'
 import assert from 'node:assert/strict'
@@ -19,6 +20,10 @@ export function compact({catalog,items}){
   const eps=items[f.id].map(e=>{
    const live=e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
    if(season&&!uhd)return {...e,lines:[fallback(e)]}
+   if(!live.length&&f.episodeCount===1&&watchedMovie(f.doubanId)){
+    const backup=e.lines.find(l=>reviewedFallback(f,e,l))
+    if(backup)return {...e,lines:[backup]}
+   }
    if(uhd||live.length<2)return {...e,lines:live}
    // Preserve the inspected default. Prefer independent hosts for the two spare slots.
    const selected=[live[0]],hosts=new Set([new URL(live[0].url).hostname])

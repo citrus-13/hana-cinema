@@ -88,7 +88,9 @@ async function executable(chromePath) {
 
 // Runs on about:blank. Only the installed, pinned HLS bundle is injected.
 async function pageProbe({ url, provider, timeout, samples = 0 }) {
-  const positions = samples === 3 ? [.12, .51, .87] : samples === 2 ? [.24, .74] : []
+  // Inspect the opening, both corners and late banners of a previously flagged movie.
+  const positions = samples === 8 ? [.0005, .12, .1885, .36, .54, .72, .883, .966]
+    : samples === 3 ? [.12, .51, .87] : samples === 2 ? [.24, .74] : []
   const bands = []
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
@@ -152,9 +154,12 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
             const canvas = document.createElement('canvas')
             const h = Math.floor(video.videoHeight * .23)
             canvas.width = Math.min(video.videoWidth, 1600)
-            canvas.height = Math.min(400, Math.round(h * canvas.width / video.videoWidth))
-            if (!canvas.height) throw Error('Empty picture')
-            canvas.getContext('2d').drawImage(video, 0, 0, video.videoWidth, h, 0, 0, canvas.width, canvas.height)
+            const band = Math.min(400, Math.round(h * canvas.width / video.videoWidth))
+            if (!band) throw Error('Empty picture')
+            canvas.height = samples === 8 ? band * 2 : band
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(video, 0, 0, video.videoWidth, h, 0, 0, canvas.width, band)
+            if (samples === 8) ctx.drawImage(video, 0, video.videoHeight - h, video.videoWidth, h, 0, band, canvas.width, band)
             bands.push(canvas.toDataURL('image/jpeg', .9).split(',')[1])
             if (bands.length < positions.length) {
               previous = count
@@ -293,10 +298,10 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, chrom
     const worker = async () => {
       while (cursor < queue.length) {
         const { target, index } = queue[cursor++]
-        const samples = [2, 3].includes(target.samples) ? target.samples : 0
+        const samples = [2, 3, 8].includes(target.samples) ? target.samples : 0
         const base = integer(timeout, 14000, 1000, 30000)
         const result = await probeOne(browser, { url: target.url, provider: target.provider, samples },
-          policy, bundle, samples ? Math.max(base, 28000) : base)
+          policy, bundle, samples === 8 ? Math.max(base, 96000) : samples ? Math.max(base, 28000) : base)
         results[index] = await inspectCandidate(result, samples, reader)
       }
     }

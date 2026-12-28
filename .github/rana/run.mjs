@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url'
 import {reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
+import {watchedMovie} from './backlog.mjs'
 import {durationMatches,alternatives,candidatePassed,preferMeasured} from './alternatives.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
@@ -170,6 +171,7 @@ export function resultNew(state,tests,metrics,now){
   const track=state.catalog.cinema?.tracks?.[x.id]
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
   if(r?.overlay===true||!durationMatches(q,r?.duration))continue
+  if(watchedMovie(x.id)&&!candidatePassed({q,r}))continue
   if(track?.minutes&&!x.tv&&Math.abs(r.duration-track.minutes*60)>Math.max(300,track.minutes*6))continue
   let f=byId.get(x.id)
   if(x.localId){
@@ -215,7 +217,10 @@ export function resultNew(state,tests,metrics,now){
   // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
   entry.lines=ranked
   if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[f.id]
-  if(prev&&ranked[0]===line)metrics.upgraded++
+  if(prev&&ranked[0]===line){
+   metrics.upgraded++
+   if(watchedMovie(x.id))f.updated=now
+  }
   if(q.group)metrics[q.group+'Lines']=(metrics[q.group+'Lines']||0)+1
   metrics.newLines++
   globalUrls.add(line.url);state.timings[digest(line.url)]=r.duration
@@ -226,7 +231,7 @@ export function resultNew(state,tests,metrics,now){
 }
 export function newTarget(q){
  const premiere=!q.x.tv||q.ep.key==='1'||q.ep.key==='1-2'
- return {url:q.ep.url,provider:String(q.num),samples:premiere?3:2}
+ return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const job=plan(mode,now)

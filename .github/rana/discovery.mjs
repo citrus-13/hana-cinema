@@ -1,6 +1,6 @@
 import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
 import {secureJSON} from './charts.mjs'
-import {backlog,missingRow,rememberCount} from './backlog.mjs'
+import {backlog,missingRow,rememberCount,movieEdition} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
 import {overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
@@ -162,6 +162,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  let collected=0
  function consider(row,p,x,lane,fromBacklog=false){
   if(!x||excluded(x)||excluded(row)||!acceptable(row,p.line))return
+  row=movieEdition(row,x)
+  if(!row)return
   const track=tracks[x.id]
   if(track&&(excluded(track)||(!x.film&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))return
   if(x.localId){

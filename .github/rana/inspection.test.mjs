@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readBase,inspectedFilms} from './state.mjs'
-import {inspected,flagged,sampled,mediaOK,onHold} from './rules.mjs'
+import {inspected,flagged,sampled,mediaOK,onHold,reviewedFallback} from './rules.mjs'
 import {compact} from './lite.mjs'
 import {existsSync} from 'node:fs'
 const root=existsSync('dist/catalog.json')?'dist':existsSync('catalog.json')?'.':new URL('../../',import.meta.url).pathname
@@ -55,6 +55,18 @@ test('Lite includes independent working alternatives for each single feature whe
   if(f.episodeCount!==1)continue
   const eligible=base.items[f.id][0].lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
   const kept=data.standby[f.id]?.[0].lines||[]
+  // Only the specifically reviewed early feature can be the sole banner fallback.
+  if(!eligible.length&&f.doubanId==='37868459'){
+   const ep=base.items[f.id][0],backup=ep.lines.find(l=>reviewedFallback(f,ep,l))
+   assert.deepEqual(kept,backup?[backup]:[])
+   if(backup){
+    assert.equal(f.id,'16e121821af4baf23c78')
+    assert.match(backup.label,/抢先版.*有广告/)
+    assert(data.banners[f.id].includes(backup.url))
+    assert(!data.quiet1080.includes(f.id)&&!data.quietWide.includes(f.id)&&!data.uhd[f.id])
+   }
+   continue
+  }
   assert.equal(kept.length,data.uhd[f.id]?eligible.length:Math.min(3,eligible.length))
   if(eligible.length)assert.equal(kept[0].url,eligible[0].url)
   assert(kept.every(l=>eligible.includes(l)))

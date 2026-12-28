@@ -33,7 +33,7 @@ async function engine(){
   return worker
  }catch(e){await worker.terminate();throw e}
 }
-// One worker per batch, at most three in-memory crops per candidate. Neither
+// One worker per batch, normally 2–3 in-memory crops, eight for watched movies. Neither
 // the image nor the OCR text is returned to the runner, cache, or public data.
 export function createInspector(open=engine){
  let chain=Promise.resolve(),reader,disabled=false
@@ -42,7 +42,7 @@ export function createInspector(open=engine){
   if(current)await current.terminate().catch(()=>{})
  }
  async function run(images){
-  if(disabled||!Array.isArray(images)||!images.length||images.length>3||
+  if(disabled||!Array.isArray(images)||!images.length||(images.length>3&&images.length!==8)||
      images.some(b=>typeof b!=='string'||b.length>900000||b.length<100||!/^\/9j\/[a-z0-9+/]+=*$/i.test(b)))return {error:'screenUnavailable'}
   try{
    if(!reader)reader=await bounded(open(),20000)
