@@ -1,3 +1,4 @@
+import {ranaEdition} from './browser-edition.mjs'
 import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -189,6 +190,8 @@ export function refresh(html,state){
  const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Europe/Paris',month:'numeric',day:'numeric'}).format(state.catalog.publishedAt)
  const encode=value=>JSON.stringify(value).replaceAll('<','\\u003c')
  let payload=compact(state)
+ const pin=ranaEdition().indexEdition(state.catalog.films,state.items)
+ if(pin)payload.browserEdition=pin
  // Progressive releases put the six featured titles before the app and slow-path data last.
  // Older templates still receive the complete original payload in one element.
  const feature=/<script type="application\/json" id="rana-feature">[^]*?<\/script>/g
