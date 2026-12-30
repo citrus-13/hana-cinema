@@ -1,3 +1,5 @@
+import {singleReport} from './single-report.mjs'
+import {cuts} from './feature-cuts.mjs'
 import {correctNumbering} from './numbering.mjs'
 import {shows,showTiming} from './show-editions.mjs'
 import {partnerChecks,settlePartners,transportChecks} from './partner.mjs'
@@ -398,6 +400,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  job.accelerate=!job.dry
  const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
  stats.pairBefore=pairTotals(state)
+ const singlesBySource=job.pairs?singleReport(state):null
  stats.reachBefore=reachTotals(state)
  if(job.charts){
   const b=await (deps.charts||refreshCharts)(state.catalog.board,{weekly:job.weekly,now})
@@ -576,6 +579,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ if(singlesBySource)stats.singleSources=singlesBySource(found.pool,pilot||[],tested,adopted)
  const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
  if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}
  const editionTests=tested.filter(t=>t.q.showEdition)
@@ -609,6 +613,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  }
  if(!job.dry)pause.save()
  stats.coolingOrigins=pause.pausedHosts.size
+ const variants=tested.filter(t=>cuts.lookup(t.q.num,t.q.row))
+ if(variants.length)stats.releasedCuts={tested:variants.length,passed:variants.filter(candidatePassed).length,
+  added:variants.filter(t=>adopted.has(t.q.ep.url)).length,errors:playbackFailures(variants.map(t=>t.r))}
  const tracks=tested.filter(t=>t.q.row.audioEdition)
  if(tracks.length)stats.audioEditions={tested:tracks.length,added:tracks.filter(t=>adopted.has(t.q.ep.url)).length}
  const singles=tracks.filter(t=>t.q.row.audioEdition.single)

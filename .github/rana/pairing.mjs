@@ -1,3 +1,4 @@
+import {cuts} from './feature-cuts.mjs'
 import {names,titleID,sameCredits,firstSeason,completeSeason} from './season-identity.mjs'
 export {sameCredits}
 import {catalogBatches} from './catalog-batches.mjs'
@@ -95,6 +96,7 @@ export const yearCandidate=q=>q?.group==='pair'&&q.num===12&&q.row?.kind==='电�
  !q.row.subjectId&&!!q.x?.title&&norm(q.row.title)===norm(q.x.title)+q.x.year
 function match(f,row,num){
  if(!f||row.year!==f.year||excluded(row)||paidRelease(row))return false
+ if(cuts.lookup(num,row))return cuts.agrees(f,num,row,row.episodes?.[0])
  if(row.kind!==f.kind)return animatedFeature(f,row)
  if(f.doubanId&&row.subjectId){
   if(row.subjectId!==f.doubanId)return false
@@ -115,7 +117,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return !!cuts.lookup(q.num,q.row)||q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -136,6 +138,7 @@ export function referenceChecks(s,pending,limit=16){
 }
 export function admitPair(f,entry,q,r,prior,state,now,referenceReports){
  const edition=shows.find(q.num,q.row)
+ if(cuts.lookup(q.num,q.row)&&!cuts.verified(f,entry,q,r,prior))return false
  if(edition||q.showEdition){
   if(!edition||q.group!=='pair'||!shows.agrees(f,entry,q.num,q.row,q.ep))return false
   const l=readyRoutes(entry,f)[0]
@@ -232,6 +235,7 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
  if(!normal&&row.kind!=='剧集')return []
  const slim=Object.fromEntries(['title','year','kind','area','subjectId','externalId','genres','actors','alias'].filter(k=>typeof row[k]==='string').map(k=>[k,row[k]]))
  if(Object.values(slim).some(x=>x.length>1600))return []
+ if(cuts.lookup(num,row)){slim.director=row.director;slim.audio=row.audio}
  if(edition?.c.subject==='38223443')slim.director=row.director
  if(row.audioEdition)slim.audioEdition=row.audioEdition
  if(row.seasonSize!==undefined)slim.seasonSize=row.seasonSize

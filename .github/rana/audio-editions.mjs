@@ -1,3 +1,4 @@
+import {cuts} from './feature-cuts.mjs'
 import {readFileSync} from 'node:fs'
 import {acceptable,digest,episodeEligible,flagged,mediaOK,norm,onHold} from './rules.mjs'
 import {paidRelease} from './coverage.mjs'
@@ -45,7 +46,8 @@ const spoken=new Map([['英语',new Set(['美国','英国','加拿大','新西�
 function singleProof(f,row,num,ep,kind){
  if(num!==251||f?.kind!=='电影'||f.credit||f.episodeCount!==1||!f.doubanId||
     !/^\d{5,10}$/u.test(f.doubanId)||row?.subjectId!==f.doubanId||row.year!==f.year||
-    !/^(?:19|20)\d{2}$/u.test(f.year)||norm(f.title).length<2||norm(row.title)!==norm(f.title)||
+    !/^(?:19|20)\d{2}$/u.test(f.year)||norm(f.title).length<2||
+    norm(row.title)!==norm(f.title)&&!cuts.agrees(f,num,row,ep)||
     !/^\d{1,12}$/u.test(row.externalId)||!['电影','动漫'].includes(kind)||
     !ep||ep.key!=='1'||row.episodes?.length!==1||row.episodes[0].url!==ep.url||
     row.episodes[0].key!==ep.key||row.episodes[0].title!==ep.title||
@@ -98,5 +100,8 @@ export function preferredFeature(row){
  return !!hash&&Array.isArray(row?.episodes)&&row.episodes.some(e=>typeof e.url==='string'&&digest(e.url)===hash)
 }
 export const firstSeasonHints=new Set(hints.firstSeasons||[])
-export const complementarySubjects=new Set([...hints.complement,...englishLeads,...featureHints,...firstSeasonHints])
+// These hints affect search order only. Two or more gap episodes had
+// reachable playlist and segment metadata on a second network.
+export const sampledSeries=new Set(hints.sampledSeries||[])
+export const complementarySubjects=new Set([...hints.complement,...englishLeads,...featureHints,...firstSeasonHints,...sampledSeries])
 export const audioLead=(id,num)=>num===251?englishLeads.has(id):originalLeads.has(id)||englishLeads.has(id)

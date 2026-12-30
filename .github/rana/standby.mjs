@@ -1,9 +1,10 @@
+import {cuts} from './feature-cuts.mjs'
 import {batchEntries,rememberStandbyEntries,uniqueEntry} from './standby-batch.mjs'
 import {reviewedFilms} from './reviewed-films.mjs'
 import {firstSeasonRelease,firstSeasonCheck} from './season-identity.mjs'
 import {shows as editions,showTiming} from './show-editions.mjs'
 import {localEditions} from './local-editions.mjs'
-import {movieTrack,singleFeature,audioIdentity,complementarySubjects,featureHints,preferredFeature,firstSeasonHints} from './audio-editions.mjs'
+import {movieTrack,singleFeature,audioIdentity,complementarySubjects,featureHints,preferredFeature,firstSeasonHints,sampledSeries} from './audio-editions.mjs'
 import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm,episodeEligible} from './rules.mjs'
 import {readyRoutes,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
 import {identifySeason} from './season-backfill.mjs'
@@ -73,7 +74,10 @@ export function screenedStandby(f,ep,q,report,prior){
  if(!isStandbyProvider(q.num))return true
  if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
     q.row.year!==f.year||q.ep.key!==ep.key||!mediaOK(q.ep.url,q.num))return false
- if(q.showEdition||editions.find(q.num,q.row)){
+ if(cuts.lookup(q.num,q.row)){
+  if(!cuts.agrees(f,q.num,q.row,q.ep)||!q.row.audioEdition?.single||
+    report!==undefined&&!cuts.verified(f,ep,q,report,prior))return false
+ }else if(q.showEdition||editions.find(q.num,q.row)){
   if(q.group!=='standby'||q.showEdition!==true||!editions.agrees(f,ep,q.num,q.row,q.ep)||
      report!==undefined&&!showTiming(q,report,prior))return false
  }else if(q.omittedSeason){
@@ -102,7 +106,7 @@ export function trialRows(state,f,p,row,now,seen){
  const omitted=!edition&&firstSeasonRelease(f,row,p.line,now)
  if(edition){
   if(!editions.whole(f,p.line,row,now))return []
- }else if(!omitted&&(row.kind!==f.kind||!fits(row,target(f),f.kind==='剧集')))return []
+ }else if(!omitted&&(row.kind!==f.kind||!fits(row,target(f),f.kind==='剧集')&&!cuts.agrees(f,p.line,row,row.episodes[0])))return []
  const episodes=state.items[f.id]
  const found=[]
  for(const ep of row.episodes){
@@ -134,7 +138,7 @@ export function missingPilotQueries(state,queries,ordinary,now){
     !complementarySubjects.has(f.doubanId)&&!present.has(f.doubanId))continue
   const term=lookupTerm(target(f))
   const feature=f.kind==='电影'&&featureHints.has(f.doubanId)
-  const first=f.kind==='剧集'&&firstSeasonHints.has(f.doubanId)
+  const first=f.kind==='剧集'&&(firstSeasonHints.has(f.doubanId)||sampledSeries.has(f.doubanId))
   if(first)seasonTerms.add(term)
   if(feature)featureTerms.add(term)
   if(norm(term).length<2||term.length>90||stamps.has(feature?featureKey(term):first?seasonKey(term):digest(term)))continue
@@ -147,12 +151,12 @@ export function missingPilotQueries(state,queries,ordinary,now){
   g.n+=gap
   g.rows.set(f.doubanId,f)
   const known=complementarySubjects.has(f.doubanId)
-  g.priority=Math.max(g.priority,first?6:feature?5:known?(f.kind==='电影'?4:3):(f.kind==='电影'?2:1))
+  g.priority=Math.max(g.priority,first?(firstSeasonHints.has(f.doubanId)?7:6):feature?5:known?(f.kind==='电影'?4:3):(f.kind==='电影'?2:1))
   best.set(term,g)
  }
  const ranked=[...best.values()].sort((a,b)=>b.priority-a.priority||b.n-a.n||a.term.localeCompare(b.term))
  const films=ranked.filter(g=>g.priority===5||g.priority===4||g.priority===2)
- const shows=ranked.filter(g=>g.priority===6||g.priority===3||g.priority===1)
+ const shows=ranked.filter(g=>g.priority>=6||g.priority===3||g.priority===1)
  // Keep the 8+8 lookup budget. A single long season can exhaust
  // playback capacity, so take up to eight known films before it.
  const lead=Math.max(5,Math.min(8,films.filter(g=>g.priority===5).length))

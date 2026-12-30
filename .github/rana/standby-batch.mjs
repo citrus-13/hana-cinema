@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs'
+import {sampledSeries} from './audio-editions.mjs'
 import {digest,episodeEligible} from './rules.mjs'
 import {mainPart,readyRoutes} from './coverage.mjs'
 
@@ -36,7 +37,8 @@ export function batchEntries(state,now,ordinary,eligible,initial=seeds){
   const keys=state.items[film.id].filter(e=>mainPart(film,e,now)&&episodeEligible(film,e)&&readyRoutes(e,film).length===1).map(e=>e.key)
   if(keys.length)out.push({id,code,film,topic,keys,gap:keys.filter(k=>!ordinary.has(id+'|'+k)).length})
  }
- const rank=out.sort((a,b)=>b.gap-a.gap||b.keys.length-a.keys.length||a.id.localeCompare(b.id))
+ const rank=out.sort((a,b)=>Number(sampledSeries.has(b.id))-Number(sampledSeries.has(a.id))||
+  b.gap-a.gap||b.keys.length-a.keys.length||a.id.localeCompare(b.id))
  const movies=rank.filter(t=>t.film.kind==='电影'),shows=rank.filter(t=>t.film.kind==='剧集')
  const chosen=[...movies.slice(0,4),...shows.slice(0,4),...movies.slice(4),...shows.slice(4)].slice(0,8)
  return chosen.length>=2?chosen:[]

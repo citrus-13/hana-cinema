@@ -104,3 +104,27 @@ test('Access restrictions pause the directory and weak results reduce batch size
  assert(!(await run(fixture(),undefined,{ordinary:null})).m.detail)
  assert(!(await run(fixture(),undefined,{large:false})).m.detail)
 })
+test('Reachable season hints only prioritize lookups, including when another line is waiting for playback',async()=>{
+ const {sampledSeries}=await import('./audio-editions.mjs')
+ const {missingPilotQueries}=await import('./standby.mjs')
+ const code=JSON.parse(readFileSync(new URL('./standby-entries.json',import.meta.url)))
+ assert(sampledSeries.size>0&&sampledSeries.size<=64)
+ for(const id of sampledSeries){
+  assert.match(id,/^[1-9]\d{4,9}$/)
+  assert.match(code[id],/^[1-9]\d{0,11}$/)
+ }
+ const {state}=fixture(12)
+ const id=[...sampledSeries][0]
+ const f=state.catalog.films[11]
+ Object.assign(f,{kind:'剧集',title:'已抽查电视剧',area:'美国',doubanId:id,episodeCount:2})
+ state.items[f.id][0].title='第01集'
+ state.items[f.id].push({key:'2',title:'第02集',lines:[{...state.items[f.id][0].lines[0],url:'https://hd.kuktxu.com/old/other/index.m3u8'}]})
+ const ordinary=new Set([id+'|1',id+'|2'])
+ const chosen=missingPilotQueries(state,[],ordinary,now)
+ assert(chosen.queries.some(([,m])=>m.has(id)))
+ assert(batchEntries(state,now,ordinary,()=>true).some(t=>t.id===id))
+ const v=await run({state,rows:[]},undefined,{ordinary})
+ assert.equal(v.selected.length,0)
+ assert(v.calls[0].ids.includes(code[id]))
+ assert.equal(state.items[f.id][0].lines.length,1)
+})
