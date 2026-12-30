@@ -1,5 +1,5 @@
 import {seriesWindow,dramaOrder} from './series-priority.mjs'
-import {episodeEligible,onHold,flagged,premiereDate,digest} from './rules.mjs'
+import {aliasSubjects,episodeEligible,onHold,flagged,premiereDate,digest} from './rules.mjs'
 import {excluded} from './selection.mjs'
 
 const paid=/(?:付费|收费|付費|收費|付钱|购买|会员专享|会员版|会员抢先|會員|付费点播|点映|超前点播|试看|試看|VIP|VVIP|SVIP|paywall|premium)/i
@@ -222,6 +222,30 @@ export function pick(queue,limit,state){
   picked.push(...roundRobin(pool,limit-picked.length).map(q=>original.get(q)))
  }
  return picked
+}
+
+// In a manual fill, finish one short batch of standbys for a season that
+// already has a working primary. Never use an ambiguous season or two URLs
+// for a single part, or retest an occupied slot.
+export function standbyParts(state,chosen,now,limit){
+ const classify=coverageIndex(state)
+ const key=q=>q.x.id+'|'+q.ep.key
+ const used=new Set(chosen.map(key))
+ const active=new Set(chosen.filter(q=>classify(q).tier===1).map(q=>q.x.id))
+ const recovered=new Set(aliasSubjects)
+ const eligible=state.queue.filter(q=>q.x.tv&&!q.x.localId&&q.row?.kind==='剧集'&&
+  (active.has(q.x.id)||recovered.has(q.x.id))&&q.row.subjectId===q.x.id&&q.row.year===q.x.year&&
+  /^[1-9]\d{0,2}$/.test(q.ep.key)&&!onHold(q.ep.url)&&!paidRelease(q.row)&&
+  mainPart(q.row,q.ep,now)&&!excluded(q.row)&&classify(q).tier===1)
+ eligible.sort((a,b)=>Number(recovered.has(b.x.id))-Number(recovered.has(a.x.id))||
+  compareParts(a.ep,b.ep))
+ const batch=[]
+ for(const q of eligible){
+  if(batch.length>=limit)break
+  if(used.has(key(q)))continue
+  used.add(key(q));batch.push(q)
+ }
+ return batch
 }
 
 // After giving each lane a turn, finish short runs of unserved episodes.

@@ -1,6 +1,6 @@
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
-import {routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {standbyParts,routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -263,6 +263,9 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const follow=job.dry?[]:continuations(state,pending,job.fill?24:12,now)
  stats.continuationTests=follow.length
  pending.push(...follow)
+ const standby=job.fill?standbyParts(state,pending,now,16):[]
+ stats.standbyEpisodeTests=standby.length
+ pending.push(...standby)
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
