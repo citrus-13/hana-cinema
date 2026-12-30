@@ -69,6 +69,14 @@ export async function correctNumbering(s,records,now,run,options){
  stats.tested=results.filter(r=>r.error!=='deferred').length
  const [previous,...next]=results
  if(!sameEnding(previous,next)){
+  // Report only bounded outcomes. Errors and URLs may contain private detail.
+  const allowed=['deferred','hlsError','mediaNetwork','mediaDecode','timeout','unsupportedMedia','playbackBlocked','mediaError','playbackFailed']
+  stats.checks=results.map(r=>({
+   status:r.ok===true?'ok':allowed.includes(r.error)?r.error:'other',
+   seconds:Number.isFinite(r.duration)&&r.duration>=0&&r.duration<=21600?Math.round(r.duration):null,
+   samples:[1,2,3].includes(r.frameChecks)?r.frameChecks:0,
+   overlay:typeof r.overlay==='boolean'?r.overlay:null
+  }))
   if(stats.tested===3)s.numberingReview={retry:now+6*hour}
   return stats
  }

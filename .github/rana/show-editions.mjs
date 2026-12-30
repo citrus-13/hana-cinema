@@ -74,6 +74,23 @@ export function buildShows(cards){
  }
 }
 export const shows=buildShows(JSON.parse(readFileSync(new URL('./show-editions.json',import.meta.url))))
+// Only the two pre-reviewed complete MBC editions can use this comparison.
+// The unrelated 170-part recut and the final episode never qualify.
+export function compareIntervals(q,line){
+ return q?.showEdition===true&&q.x?.id==='2360882'&&q.group==='pair'&&
+  (q.num===22&&q.row?.externalId==='119595'||q.num===23&&q.row?.externalId==='88269')&&
+  /^[1-9]\d{0,2}$/.test(q.ep?.key)&&Number(q.ep.key)<167&&line?.provider==='8'
+}
+export function comparableTiming(q,r,prior,line,report){
+ if(showTiming(q,r,prior))return true
+ if(!compareIntervals(q,line)||!report?.ok||report.duration!==prior||!Number.isFinite(prior)||
+    prior<1500||prior>2160||r?.adSignals!==0||!(r.duration>=1450&&r.duration<prior)||prior-r.duration>110)return false
+ const a=report.measuredIntervals
+ if(!a||![3,4].includes(a.count)||a.count!==report.adSignals||!Number.isFinite(a.duration)||
+    !Number.isFinite(a.seconds)||Math.abs(prior-a.duration)>1||Math.abs(a.seconds-a.count*17.64)>.2)return false
+ const adjusted=prior-a.seconds
+ return Math.abs(adjusted-r.duration)<=35&&showTiming(q,r,adjusted)
+}
 export const showTiming=(q,r,prior)=>q?.showEdition===true&&r?.ok===true&&r.overlay===false&&
  Number.isInteger(r.frameChecks)&&r.frameChecks>=3&&Number.isFinite(prior)&&prior>=900&&
  Number.isFinite(r.duration)&&r.duration>=900&&Math.abs(prior-r.duration)<=prior*.05&&

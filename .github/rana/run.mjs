@@ -1,5 +1,5 @@
 import {correctNumbering} from './numbering.mjs'
-import {shows} from './show-editions.mjs'
+import {shows,showTiming} from './show-editions.mjs'
 import {partnerChecks,settlePartners,transportChecks} from './partner.mjs'
 import {confirmedTrack} from './audio-editions.mjs'
 import {checkOpenAlternates} from './open-alternates.mjs'
@@ -256,7 +256,7 @@ export function resultExisting(state,tests,metrics,now){
   summarize(film,eps)
  }
 }
-export function resultNew(state,tests,metrics,now){
+export function resultNew(state,tests,metrics,now,referenceReports){
  const adopted=new Set()
  const {byId,byFilm}=locations(state)
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
@@ -282,7 +282,7 @@ export function resultNew(state,tests,metrics,now){
   if(x.localId&&!entry)continue
   const reference=entry&&(q.group==='pair'||row.audioEdition||q.showEdition)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
-  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now))continue
+  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now,referenceReports))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r,reference&&state.timings[digest(reference.url)])))continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=reference&&state.timings[digest(reference.url)]||entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
@@ -326,6 +326,7 @@ export function resultNew(state,tests,metrics,now){
   }
   if(q.group)metrics[q.group+'Lines']=(metrics[q.group+'Lines']||0)+1
   metrics.newLines++
+  if(q.showEdition&&q.group==='pair'&&!showTiming(q,r,prior))metrics.intervalMatches=(metrics.intervalMatches||0)+1
   adopted.add(ep.url)
   globalUrls.add(line.url);state.timings[digest(line.url)]=r.duration
   delete state.retry[x.id]
@@ -557,11 +558,19 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   stats.primary={checked:primary.filter(r=>r.error!=='deferred').length,confirmed:verified.length,errors:playbackFailures(primary)}
   resultExisting(state,verified,stats,now)
  }
- const adopted=resultNew(state,eligible,stats,now)
+ // Proof is tied to the exact line object measured by this run. It is
+ // deliberately discarded before the draft is saved.
+ const intervalProof=new Map(measured.filter(t=>t.l.checkedAt===now&&t.r.measuredIntervals).map(t=>[t.l,t.r]))
+ const adopted=resultNew(state,eligible,stats,now,intervalProof)
  const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
  if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}
  const editionTests=tested.filter(t=>t.q.showEdition)
- if(editionTests.length)stats.showEditions={tested:editionTests.length,added:editionTests.filter(t=>adopted.has(t.q.ep.url)).length}
+ if(editionTests.length)stats.showEditions={
+  tested:editionTests.length,passed:editionTests.filter(candidatePassed).length,
+  selected:editionTests.filter(t=>saved.has(t.q.ep.url)).length,
+  added:editionTests.filter(t=>adopted.has(t.q.ep.url)).length,
+  errors:playbackFailures(editionTests.map(t=>t.r))
+ }
  const reviewedLocals=tested.filter(t=>t.q.localEdition)
  if(reviewedLocals.length)stats.localEditions={tested:reviewedLocals.length,added:reviewedLocals.filter(t=>adopted.has(t.q.ep.url)).length}
  const years=tested.filter(t=>yearCandidate(t.q))

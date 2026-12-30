@@ -1,5 +1,6 @@
+import {catalogBatches} from './catalog-batches.mjs'
 import {collectNumbering} from './numbering.mjs'
-import {shows,showTiming} from './show-editions.mjs'
+import {shows,compareIntervals,comparableTiming} from './show-editions.mjs'
 import {localEditions,localTiming} from './local-editions.mjs'
 import {identifySeason} from './season-backfill.mjs'
 import {movieTrack,audioIdentity,confirmedTrack,audioLead,movieLeads} from './audio-editions.mjs'
@@ -145,15 +146,17 @@ export function referenceChecks(s,pending,limit=16){
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
   const l=ep&&readyRoutes(ep,film)[0]
   const minimum=q.showEdition||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
-  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=minimum)continue
+  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=minimum&&!compareIntervals(q,l))continue
   seen.add(l.url);out.push({film,ep,l,reference:true,minimum,...(q.localEdition?{historical:true}:{})})
  }
  return out
 }
-export function admitPair(f,entry,q,r,prior,state,now){
+export function admitPair(f,entry,q,r,prior,state,now,referenceReports){
  const edition=shows.find(q.num,q.row)
  if(edition||q.showEdition){
-  if(!edition||q.group!=='pair'||!showTiming(q,r,prior)||!shows.agrees(f,entry,q.num,q.row,q.ep))return false
+  if(!edition||q.group!=='pair'||!shows.agrees(f,entry,q.num,q.row,q.ep))return false
+  const l=readyRoutes(entry,f)[0]
+  if(!comparableTiming(q,r,prior,l,referenceReports?.get(l)))return false
  }
  const binding=localEditions.binding(q.num,q.row,q.ep)
  if(q.localEdition||binding){
@@ -298,9 +301,9 @@ export function pairWindow(state,idx,counts=[30,50,5]){
 // Reserve a few extra queries for series where a single directory call
 // can reach many seasons. This is separate from the fair rotation. Do not
 // spend these slots on episodes already queued, or on a recent repeat.
-function seriesWindow(state,idx,rotation,found,now){
+function seriesWindow(state,idx,rotation,found,now,ceiling){
  const terms=new Set(rotation.map(lookupTerm)),present=new Set([...found.values()].map(routeID))
- const budget=Math.min(8,Math.max(0,96-terms.size))
+ const budget=Math.min(8,Math.max(0,ceiling-terms.size))
  const recent=new Map(Object.entries(state.pairSearched||{}).filter(([hash,at])=>
   /^[0-9a-f]{64}$/.test(hash)&&Number.isSafeInteger(at)&&at>now-6*hour&&at<=now))
  const groups=new Map(),movies=[],reviewed=[],protect=[]
@@ -342,7 +345,7 @@ function seriesWindow(state,idx,rotation,found,now){
  const extra=[...groups.values()].filter(g=>g.need>=8||exact(g))
   .sort((a,b)=>Number(exact(b))-Number(exact(a))||b.need-a.need||b.best-a.best||a.x.id.localeCompare(b.x.id)).slice(0,budget)
  const ordered=rotation.slice()
- const spare=Math.max(0,Math.min(8,96-terms.size-extra.length))
+ const spare=Math.max(0,Math.min(8,ceiling-terms.size-extra.length))
  const protectedPicks=protect.sort((a,b)=>Number(a.tv)-Number(b.tv)||a.id.localeCompare(b.id))
   .slice(0,Math.min(4,spare))
  const localPicks=reviewed.slice(0,Math.min(3,spare-protectedPicks.length))
@@ -493,7 +496,10 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  const numbering=collectNumbering(s,now)
  const cached=new Set([...found.values()].map(routeID)).size
  const window=pairWindow(s,idx,cached>=520?[26,18,4]:[36,48,6])
- const focus=seriesWindow(s,idx,window.ordered,found,now)
+ // Leave one optional slot out of the 96 for a grouped request even
+ // when the ordinary cold-start rotation has selected 90 titles.
+ const bulk=job.accelerate&&job.pairs
+ const focus=seriesWindow(s,idx,window.ordered,found,now,bulk?95:96)
  const groups=[...new Set(focus.ordered.map(lookupTerm))].filter(t=>norm(t).length>=1&&t.length<=90)
  stats.backupPlanned=focus.ordered.length
  stats.pendingTV=focus.ordered.filter(t=>t.tv).length
@@ -515,37 +521,50 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  let extraSearches=0,extraMatches=0
  const cooldown=s.pairCooldown??={}
  const active=sites.filter(p=>!(cooldown[p.line]>now&&cooldown[p.line]<=now+24*hour))
+ const directory=bulk?catalogBatches(s,idx,now,active,groups,found,
+  f=>lookupTerm(target(f)),f=>shows.reviewed(f.doubanId)):null
+ if(directory)stats.catalogBatches=directory.metrics
  await Promise.all(active.map(async p=>{
   const m=stats.sources[p.line]={requests:0,nonempty:0,errors:0,matched:0}
   let consecutive=0
   const search=groups.slice(),queued=new Set(groups)
-  for(const [i,query] of search.entries()){
-   const extra=i>=groups.length
+  const batch=directory?.plans.get(p.line)
+  for(let i=batch?-1:0;i<search.length;i++){
+   const query=search[i],detail=i<0,extra=i>=groups.length
+   if(!detail&&!extra&&batch?.covered(query)){done.add(query);continue}
    if(Date.now()>deadline||m.requests>=96||extra&&(m.errors>0||Date.now()+8000>deadline))break
+   if(detail&&Date.now()+10000>deadline)continue
    if(m.requests)await wait(1100)
    if(Date.now()>deadline)break
    m.requests++
+   if(detail)batch.begin()
    if(extra)extraSearches++
    try{
-    const rows=await fetcher(p,{mode:'search',query,timeoutMs:6500})
+    const request=detail?{mode:'detail',ids:batch.ids}:{mode:'search',query}
+    const rows=await fetcher(p,{...request,timeoutMs:6500})
     consecutive=0
-    if(extra)alternateDone.add(query)
-    else done.add(query)
     if(rows.length)m.nonempty++
     const hits=new Set()
-    for(const row of rows){
+    const offer=row=>{
      numbering?.offer(p.line,row)
      const rowsForFilm=pairRows(s,idx,p.line,row,now)
+     directory?.learn(p.line,row,rowsForFilm)
      m.matched+=rowsForFilm.length
      if(extra)extraMatches+=rowsForFilm.length
      for(const q of rowsForFilm){keep(q);hits.add(q.x.id)}
+     return rowsForFilm
     }
+    if(detail){batch.read(rows,offer);continue}
+    if(extra)alternateDone.add(query)
+    else done.add(query)
+    for(const row of rows)offer(row)
     if(!extra&&rows.length>=12)for(const alt of fallback.get(query)||[]){
      if(search.length>=Math.min(96,groups.length+3))break
      if(hits.has(alt.id)||queued.has(alt.exact))continue
      queued.add(alt.exact);search.push(alt.exact)
     }
    }catch(error){
+    if(detail)directory.metrics.errors++
     m.errors++;consecutive++
     const code=Number(error.httpStatus)
     m.reason=Number.isInteger(code)&&code>=100&&code<=599?'HTTP '+code:'transport'
@@ -556,6 +575,7 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
   if(m.requests>m.errors)stats.feeds++
   stats.feedErrors+=m.errors
  }))
+ directory?.save()
  window.commit(done)
  focus.commit(new Set([...done,...alternateDone]))
  stats.backupSearches=focus.ordered.filter(q=>done.has(lookupTerm(q))).length

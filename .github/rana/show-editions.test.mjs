@@ -126,3 +126,56 @@ test('A recut ending can be retired only after two matching, separately inspecte
   assert(!sameEnding(old,[good,{...good,...delta}]))
  }
 })
+
+test('Only three or four complete known blocks on a single continuous timeline are measurable',async()=>{
+ const {identifyBreaks,measuredIntervals}=await import('./quality.mjs')
+ const build=(count,seconds=.64)=>{
+  const list=[];let start=0,cc=0
+  for(let i=0;i<count;i++){
+   for(const a of [[200],[3,3,5,3,3,seconds]]){
+    cc++
+    for(const duration of a){list.push({start,cc,duration});start+=duration}
+   }
+  }
+  list.push({start,cc:cc+1,duration:1828-start})
+  return list
+ }
+ for(const count of [2,3,4,5]){
+  const list=build(count),spans=identifyBreaks('8',list)
+  const got=measuredIntervals('8',list,spans)
+  if([3,4].includes(count)){assert.equal(got.count,count);assert(Math.abs(got.seconds-17.64*count)<.001);assert.equal(got.duration,1828)}
+  else assert.equal(got,undefined)
+  assert.equal(measuredIntervals('13',list,spans),undefined)
+ }
+ const list=build(4)
+ const spans=identifyBreaks('8',list)
+ assert.equal(measuredIntervals('8',list,[spans[0],...spans]),undefined)
+ assert.equal(measuredIntervals('8',list,[spans[0],spans[0],spans[2]]),undefined)
+ list[3].start+=1
+ assert.equal(measuredIntervals('8',list,spans),undefined)
+ const different=build(4,.71)
+ assert.equal(measuredIntervals('8',different,identifyBreaks('8',different)),undefined)
+})
+test('Fresh comparison applies only to corresponding, verified 167-part releases, never to the last episode',async()=>{
+ const {comparableTiming}=await import('./show-editions.mjs')
+ const q={x:{id:'2360882'},group:'pair',num:22,showEdition:true,row:{externalId:'119595'},ep:{key:'2'}}
+ const line={provider:'8'},a={count:4,seconds:70.56,duration:1828}
+ const proof={ok:true,duration:1828,adSignals:4,measuredIntervals:a}
+ const r={ok:true,duration:1725,adSignals:0,frameChecks:3,overlay:false}
+ assert.equal(showTiming(q,r,1828),false)
+ assert(comparableTiming(q,r,1828,line,proof))
+ assert(comparableTiming({...q,num:23,row:{externalId:'88269'}},r,1828,line,proof))
+ assert(!comparableTiming(q,r,1828,line))
+ assert(!comparableTiming(q,r,1828,{provider:'22'},proof))
+ for(const delta of [{num:8},{row:{externalId:'41864'}},{num:23},{x:{id:'9999999'}},{ep:{key:'167'}},{ep:{key:'0'}},{ep:{key:'2-3'}},{group:'standby'}]){
+  assert(!comparableTiming({...q,...delta},r,1828,line,proof))
+ }
+ for(const delta of [{ok:false},{duration:1720},{duration:2735},{adSignals:1},{frameChecks:2},{overlay:true}]){
+  assert(!comparableTiming(q,{...r,...delta},1828,line,proof))
+ }
+ for(const delta of [{ok:false},{duration:1827},{adSignals:3},{measuredIntervals:null},...[
+  {count:5},{seconds:75},{seconds:NaN},{duration:1826},{duration:NaN}].map(v=>({measuredIntervals:{...a,...v}}))]){
+  assert(!comparableTiming(q,r,1828,line,{...proof,...delta}))
+ }
+ assert(!comparableTiming(q,r,1828,line,{ok:true,duration:1828,adSignals:4}))
+})

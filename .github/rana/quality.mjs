@@ -30,6 +30,25 @@ export function identifyBreaks(provider,fragments){
  }
  return result
 }
+// This is an observation about a single complete timeline. It neither edits
+// the playlist nor changes its duration. A tag count alone is insufficient.
+export function measuredIntervals(provider,fragments,spans){
+ if(String(provider)!=='8'||![3,4].includes(spans.length)||!fragments.length)return
+ let end=0
+ for(const f of fragments){
+  if(!Number.isFinite(f.start)||!Number.isFinite(f.duration)||f.duration<=0||Math.abs(f.start-end)>.1)return
+  end=f.start+f.duration
+ }
+ if(end<1500||end>2160)return
+ let last=0,seconds=0
+ for(const span of spans){
+  const n=span.end-span.start
+  if(!Number.isFinite(n)||span.start<last||span.end>end+.01||Math.abs(n-17.64)>.1)return
+  last=span.end;seconds+=n
+ }
+ if(Math.abs(seconds-17.64*spans.length)>.2)return
+ return {count:spans.length,seconds,duration:end}
+}
 export function compareLines(a,b){
  const state={ok:0,unknown:1,bad:2}
  const resolution=x=>(x.height||0)*(x.width||0)

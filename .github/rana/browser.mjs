@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import { createInspector, inspectCandidate } from './overlay.mjs'
-import { identifyBreaks } from './quality.mjs'
+import { identifyBreaks, measuredIntervals } from './quality.mjs'
 import { publicAlternates, reviewedFile } from './rules.mjs'
 
 const require = createRequire(import.meta.url)
@@ -291,10 +291,15 @@ async function probeOne(browser, target, policy, bundle, timeout) {
     disposeGuard = await installRequestGuard(session, policy, () => { blocked = true })
     await session.send('Network.enable')
     await session.send('Network.setCacheDisabled', { cacheDisabled: true })
+    let observed, levelReports = 0
     await page.exposeFunction('ranaBreakCount', (provider, fragments) => {
       if (provider !== target.provider || !Array.isArray(fragments) || fragments.length > 20000
         || fragments.some(f => !f || ![f.cc, f.start, f.duration].every(Number.isFinite) || f.start < 0 || f.duration <= 0)) throw new Error('invalidQualityInput')
-      return identifyBreaks(provider, fragments).length
+      const spans = identifyBreaks(provider, fragments)
+      // A level switch might present two different timelines. Use only a
+      // single, continuous measurement, and never persist the fragments.
+      if (String(provider) === '8') observed = ++levelReports === 1 ? measuredIntervals(provider, fragments, spans) : undefined
+      return spans.length
     })
     if (archive) {
       await page.exposeFunction('ranaCheckPicture', async () => {
@@ -329,6 +334,8 @@ async function probeOne(browser, target, policy, bundle, timeout) {
     if (archive && result?.ok) result.bands = pictures
     if (!result || ![result.width, result.height, result.adSignals, result.bitrate, result.ms, result.duration].every(Number.isFinite)
       || result.ok && (!result.width || !result.height || result.duration <= 0)) return fail('invalidProbeResult')
+    if (result.ok && observed && result.adSignals === observed.count && Math.abs(result.duration - observed.duration) <= 1)
+      result.measuredIntervals = observed
     return result
   } catch { return fail(blocked ? 'blockedRequest' : 'browserProbeFailed') }
   finally {
