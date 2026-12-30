@@ -54,3 +54,42 @@ test('A saturated staging queue retains a full corrected season within its ordin
  assert.equal(new Set(picked.map(q=>q.ep.key)).size,13)
  assert.equal(state.queue.length,550)
 })
+
+import {relatedStandbys} from './coverage.mjs'
+test('A repeated recent pairing promotes up to four adjacent seasons, not unrelated series',()=>{
+ const s=fixture()
+ const film=s.catalog.films[0]
+ s.items[film.id]=s.items[film.id].slice(0,3)
+ for(let i=3;i<=7;i++){
+  const f={...film,id:'s'+i,title:'纸牌屋 第'+i+'季',doubanId:String(5070000+i)}
+  s.catalog.films.push(f)
+  s.items[f.id]=[structuredClone(s.items[film.id][0])]
+ }
+ for(const [key,ep] of s.items[film.id].entries()){
+  ep.lines.push({url:source.episodes[key].url,provider:'23',state:'ok',checkedAt:now})
+ }
+ const other={...film,id:'different',title:'另一部剧 第三季',doubanId:'5555555'}
+ s.catalog.films.push(other)
+ s.items.different=structuredClone(s.items.s3)
+ assert.deepEqual(relatedStandbys(s,now),['5070003','5070004','5070005','5070006'])
+ assert.deepEqual(relatedStandbys(s,now+86400001),[])
+ s.items[film.id][0].lines[1].state='unknown'
+ assert.deepEqual(relatedStandbys(s,now),[])
+})
+test('Related searches group by name, skip the wrong subject and keep untested episodes in the queue only',async()=>{
+ const state=fixture(),stats={feedErrors:0}
+ const key='season-two',third={...state.catalog.films[0],id:'third',title:'纸牌屋 第三季',year:'2015',doubanId:'25823412'}
+ state.catalog.films.push(third)
+ state.items.third=state.items[key].map(e=>({...e,lines:[{...e.lines[0],url:e.lines[0].url+'3'}]}))
+ for(const [index,ep] of state.items[key].entries())ep.lines.push({url:source.episodes[index].url,provider:'23',state:'ok',checkedAt:now-60000})
+ const match={...source,title:third.title,year:third.year,alias:'众议院要人',externalId:'15328',subjectId:third.doubanId,episodes:source.episodes.map(e=>({...e,url:e.url.replace('/test/','/third/')}))}
+ let requests=0
+ await discover(state,plan('fill',now),stats,now,{wait:async()=>{},fetcher:async(p,o)=>{
+  if(p.line!==23||o.query!=='纸牌屋')return []
+  requests++
+  return [{...match,subjectId:'87654321'},match]
+ },lookupSubject:async()=>null})
+ assert.equal(requests,1)
+ assert.equal(standbyParts(state,[],now,44).filter(q=>q.x.id===third.doubanId&&q.row.subjectId===third.doubanId).length,13)
+ assert(state.items.third.every(ep=>ep.lines.length===1))
+})

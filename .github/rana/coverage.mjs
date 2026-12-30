@@ -1,6 +1,7 @@
 import {seriesWindow,dramaOrder} from './series-priority.mjs'
 import {aliasSubjects,episodeEligible,onHold,flagged,premiereDate,digest} from './rules.mjs'
 import {excluded} from './selection.mjs'
+import {identifySeason} from './season-backfill.mjs'
 
 const paid=/(?:付费|收费|付費|收費|付钱|购买|会员专享|会员版|会员抢先|會員|付费点播|点映|超前点播|试看|試看|VIP|VVIP|SVIP|paywall|premium)/i
 const extra=/预告|回顾|花絮|纯享|加更|加码|抢先|超前|番外|特辑|陪看|陪你看|集锦|彩蛋|衍生|先导|幕后|精编|高光|先行|正片片段|专访|未播|体验版|预热|特别企划|第.{1,5}季合集/
@@ -224,6 +225,42 @@ export function pick(queue,limit,state){
  return picked
 }
 
+// When a secondary source has worked repeatedly on one season, search
+// adjacent seasons on the next pass. This uses only public catalog results.
+// A family name is a search hint, never a substitute for matching the ID.
+export function relatedStandbys(state,now){
+ const series=new Map(),seeds=[]
+ for(const film of state.catalog.films){
+  if(film.kind!=='剧集'||!film.doubanId||film.credit||excluded(film)||paidRelease(film))continue
+  const season=identifySeason(film.title)
+  if(!season)continue
+  const eps=state.items[film.id]||[]
+  const fresh=new Map()
+  let gap=false
+  for(const ep of eps){
+   if(!mainPart(film,ep,now))continue
+   const live=readyRoutes(ep,film)
+   if(live.length===1)gap=true
+   if(live.length!==2)continue
+   for(const l of live)if(l.checkedAt>=now-86400000&&l.checkedAt<=now){
+    const hits=fresh.get(l.provider)||{count:0,last:0}
+    hits.count++;hits.last=Math.max(hits.last,l.checkedAt);fresh.set(l.provider,hits)
+   }
+  }
+  for(const {count,last} of fresh.values())if(count>=3)
+   seeds.push({key:season.key,number:season.number,count,last})
+  if(gap){
+   if(!series.has(season.key))series.set(season.key,[])
+   series.get(season.key).push({number:season.number,id:film.doubanId})
+  }
+ }
+ for(const seed of seeds.sort((a,b)=>b.last-a.last||b.count-a.count)){
+  const related=(series.get(seed.key)||[]).filter(s=>s.number!==seed.number)
+  if(related.length)return related.sort((a,b)=>Math.abs(a.number-seed.number)-Math.abs(b.number-seed.number)).slice(0,4).map(s=>s.id)
+ }
+ return []
+}
+
 // In a manual fill, finish one short batch of standbys for a season that
 // already has a working primary. Never use an ambiguous season or two URLs
 // for a single part, or retest an occupied slot.
@@ -232,7 +269,7 @@ export function standbyParts(state,chosen,now,limit){
  const key=q=>q.x.id+'|'+q.ep.key
  const used=new Set(chosen.map(key))
  const active=new Set(chosen.filter(q=>classify(q).tier===1).map(q=>q.x.id))
- const recovered=new Set(aliasSubjects)
+ const recovered=new Set([...aliasSubjects,...relatedStandbys(state,now)])
  const eligible=state.queue.filter(q=>q.x.tv&&!q.x.localId&&q.row?.kind==='剧集'&&
   (active.has(q.x.id)||recovered.has(q.x.id))&&q.row.subjectId===q.x.id&&q.row.year===q.x.year&&
   /^[1-9]\d{0,2}$/.test(q.ep.key)&&!onHold(q.ep.url)&&!paidRelease(q.row)&&

@@ -1,6 +1,6 @@
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
-import {standbyParts,routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {relatedStandbys,standbyParts,routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -21,6 +21,24 @@ function locations(state){
   byFilm.set(f.id,f)
  }
  return {byId,byFilm}
+}
+// Retest a standby alongside its primary within the existing extra-line
+// budget. Preserve at least half the slots for the ordinary oldest-first
+// rotation, including episodes that have no backup yet.
+export function pairRechecks(primaries,extras,budget){
+ if(budget<=0)return []
+ const current=new Map(primaries.map(t=>[t.ep,t.l]))
+ const paired=new Set()
+ for(const task of extras){
+  if(paired.size>=Math.floor(budget/2))break
+  const main=current.get(task.ep)
+  if(!main||!distinctOrigin(main,task.l))continue
+  const ready=readyRoutes(task.ep,task.film)
+  if(!ready.includes(main)||!ready.includes(task.l))continue
+  paired.add(task)
+  current.delete(task.ep)
+ }
+ return [...paired,...extras.filter(t=>!paired.has(t))].slice(0,budget)
 }
 export function regular(state,job,now){
  const variety=[],primary=[],extras=[],retries=[],untested=[],priority=[],gaps=[]
@@ -117,7 +135,10 @@ export function regular(state,job,now){
   const standby=untested.filter(t=>t.backup).slice(0,12)
   return [...recheck,...pending,...standby,...retries.slice(0,Math.max(0,40-pending.length-standby.length))]
  }
- return [...priority,...recheck,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
+ const scheduled=[...priority,...recheck,...pick(primary,Math.ceil(primary.length/7))]
+ const budget=Math.min(85-pending.length,Math.ceil(extras.length/7))
+ const extra=pairRechecks(scheduled,extras.filter(t=>t.age>=20*3600000),budget)
+ return [...scheduled,...pending,...extra,...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
@@ -263,7 +284,8 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const follow=job.dry?[]:continuations(state,pending,job.fill?24:12,now)
  stats.continuationTests=follow.length
  pending.push(...follow)
- const standby=job.fill?standbyParts(state,pending,now,16):[]
+ // Only expand manual fills when a neighboring season has a recent match.
+ const standby=job.fill?standbyParts(state,pending,now,relatedStandbys(state,now).length?44:16):[]
  stats.standbyEpisodeTests=standby.length
  pending.push(...standby)
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import {distinctOrigin,readyRoutes,backupWindow,routeStats,pick} from './coverage.mjs'
-import {regular,resultExisting} from './run.mjs'
+import {pairRechecks,regular,resultExisting} from './run.mjs'
 import {lookup} from './discovery.mjs'
 import {charts,digest} from './rules.mjs'
 import {searchCursors} from './state.mjs'
@@ -94,4 +94,26 @@ test('An expired but retryable route is a last resort and is not reported as fre
  assert.equal(pending.state,'unknown')
  assert.equal(player.ranaChooseBackup([pending,known],main,{}),known)
  assert.equal(player.ranaChooseBackup([known,other],main,{}),other)
+})
+
+test('Stale standby stays retryable behind a fresh check and ahead of an untested alias',()=>{
+ const stale={...other,state:'unknown',ranaPriorPass:true}
+ const never={...other,provider:'7',state:'unknown',url:'https://new.example/1'}
+ const fresh={...other,provider:'8',url:'https://fresh.example/1'}
+ assert.equal(player.ranaChooseBackup([never,stale],main,{}),stale)
+ assert.equal(player.ranaChooseBackup([stale,fresh],main,{}),fresh)
+ assert.equal(stale.state,'unknown')
+ assert(!player.ranaStandbys([stale],main,{'22':{state:'bad'}},new Set(),new Set()).length)
+ assert(source.includes('w.ranaPriorPass=w.state==="ok"'))
+ assert(source.includes('N.ranaPriorPass?"待复测"'))
+})
+test('Paired rechecks share the prior budget without pairing across episodes or double scheduling',()=>{
+ const rows=Array.from({length:6},(_,i)=>ep(String(i+1),main,other))
+ const tasks=rows.map(e=>({ep:e,film,l:other}))
+ const selected=rows.slice(4).map(e=>({ep:e,film,l:main}))
+ assert.deepEqual(pairRechecks(selected,tasks,4),[tasks[4],tasks[5],tasks[0],tasks[1]])
+ assert.deepEqual(pairRechecks(selected,tasks,2),[tasks[4],tasks[0]])
+ assert.deepEqual(pairRechecks([],tasks,3),tasks.slice(0,3))
+ assert.deepEqual(pairRechecks(selected,tasks,0),[])
+ assert.deepEqual(pairRechecks(selected,tasks,1),[tasks[0]])
 })

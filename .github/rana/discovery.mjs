@@ -3,7 +3,7 @@ import {secureJSON} from './charts.mjs'
 import {backlog,missingRow,rememberCount,movieEdition} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
-import {standbyParts,readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
+import {relatedStandbys,standbyParts,readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
@@ -142,10 +142,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const backups=plan.dry?[]:backupWindow(state,idx.byId,now,plan.daily||plan.fill)
  // Look up corrected season metadata by series name. Still require the
  // exact subject and episode during matching. Do not spend the rotation budget.
- const recovered=plan.fill||plan.daily?aliasSubjects.map(id=>idx.byId.get(id)).filter(x=>{
+ const targetsForReview=plan.fill||plan.daily?[...new Set([...aliasSubjects,...relatedStandbys(state,now)])]:[]
+ const recovered=targetsForReview.map(id=>idx.byId.get(id)).filter(x=>{
   const f=known.get(x?.film?.id)
   return f?.kind==='剧集'&&state.items[f.id].some(ep=>readyRoutes(ep,f).length===1)
- }):[]
+ })
  stats.backupSearches=distinct([...backups,...recovered]).length
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const withinTotal=(x,ep)=>{
@@ -435,7 +436,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  if(sorted.length<=550){state.queue=sorted;return}
  // The ordinary queue limits each season to ten parts. Preserve the rest
  // of a corrected season for its one-by-one checks within the same cap.
- const keep=plan.fill&&recovered.length?standbyParts({...state,queue:sorted},[],now,16):[]
+ const keep=plan.fill&&recovered.length?standbyParts({...state,queue:sorted},[],now,44):[]
  const retained=new Set(keep)
  state.queue=[...keep,...pick(sorted.filter(q=>!retained.has(q)),550-keep.length,state)]
 }
