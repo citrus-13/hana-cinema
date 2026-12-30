@@ -1,7 +1,7 @@
 import {partnerChecks,settlePartners,transportChecks} from './partner.mjs'
 import {confirmedTrack} from './audio-editions.mjs'
 import {checkOpenAlternates} from './open-alternates.mjs'
-import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
+import {yearCandidate,reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
 import {additionalChecks,saveBatch} from './accelerate.mjs'
 import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
@@ -358,7 +358,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -511,7 +511,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length&&!(job.pairs&&!stats.backupPlanned))throw Error('All metadata requests failed, last publication retained')
  const references=reviewed.filter(t=>t.reference)
- const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=3600)
+ const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=(t.historical?900:3600))
  stats.referenceChecks={tested:references.length,measured:measured.length}
  resultExisting(state,reviewed.filter(t=>!t.reference),stats,now)
  if(measured.length)resultExisting(state,measured,stats,now)
@@ -540,6 +540,10 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   resultExisting(state,verified,stats,now)
  }
  const adopted=resultNew(state,eligible,stats,now)
+ const reviewedLocals=tested.filter(t=>t.q.localEdition)
+ if(reviewedLocals.length)stats.localEditions={tested:reviewedLocals.length,added:reviewedLocals.filter(t=>adopted.has(t.q.ep.url)).length}
+ const years=tested.filter(t=>yearCandidate(t.q))
+ if(years.length)stats.yearEditions={tested:years.length,added:years.filter(t=>adopted.has(t.q.ep.url)).length}
  if(job.pairs&&!job.dry&&Date.now()+95000<deadline){
   const skip=[...targets,...controls].map(t=>t.url).concat([...originals,...replay].map(t=>t.l.url))
   const partners=partnerChecks(state,now,deadline-Date.now(),skip,pause.pausedHosts)

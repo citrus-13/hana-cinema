@@ -581,3 +581,130 @@ test('Omitted first-season suffix requires exact identity, cast and every part, 
  f.title='远方风景 第二季'
  assert.equal((await probe(row)).pool.length,0)
 })
+
+test('Only proven complementary sources with strong recent playback can use extra slots',async()=>{
+ const s=initial(1,111),f=s.catalog.films[1]
+ const targets=[{film:{id:f.id}}],num=251
+ const host='svip11.czzyplay.com'
+ const row=makeRow(s,f,{line:8})
+ for(const ep of row.episodes)ep.url=ep.url.replace(hosts[8],host)
+ const base={tested:48,adopted:47,proven:true,misses:0,until:0}
+ const history={tried:96,saved:91,quiet:90}
+ const run=async(change={},quality={},large=true)=>{
+  const stats={}
+  s.pilotHealth={[num]:{...base,...change}}
+  s.pairPerformance={[num]:{...history,...quality}}
+  const candidates=await pilotSearch(s,targets,now,stats,{large,wait:async()=>{},
+   fetcher:async(p,{query})=>p.line===num&&query===f.title?[row]:[]})
+  const m=stats.pilots[num]
+  assert(m.requests<=24)
+  assert(candidates.length<=(m.limit||0))
+  return candidates.length
+ }
+ assert.equal(await run(),96)
+ assert.equal(await run({tested:38,adopted:36}),48)
+ assert.equal(await run({adopted:38}),48)
+ assert.equal(await run({adopted:14}),24)
+ assert.equal(await run({until:now+hour}),0)
+ assert.equal(await run({}, {quiet:60}),48)
+ assert.equal(await run({}, {tried:97,saved:97,quiet:97},false),8)
+ assert.equal(await run({proven:false,tested:0,adopted:0}),1)
+ s.mediaCooldown={[host]:now+hour}
+ assert.equal(await run(),48)
+})
+
+test('A dated feature without a source subject needs a unique title, region, three credits and runtime',async()=>{
+ const s=initial(1,2),f=s.catalog.films[0]
+ s.catalog.films=[f]
+ const entry=s.items[f.id][0],orig=entry.lines[0]
+ const base={...makeRow(s,f,{line:8}),title:f.title+f.year,subjectId:undefined,
+  area:'美国 / 英国',externalId:'48199',episodes:[{key:'1',title:'HD中字',url:'https://svip.ryiplay22.com/film/check/index.m3u8'}]}
+ const tryRow=async(row=base,state=s,num=12)=>(await run(state,null,{sites:[{line:num}],fetcher:async()=>[row]})).pool
+ const [q]=await tryRow()
+ assert(q&&!q.row.subjectId)
+ assert.equal(q.row.title,base.title)
+ assert.equal(referenceChecks(s,[q]).length,1)
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+ const copy=structuredClone(s)
+ copy.pairQueue=[q]
+ assert.equal(cachedPairs(copy,now).length,1)
+ const other={...f,id:'second',doubanId:'5555555'}
+ for(const title of [f.title,base.title]){
+  copy.catalog.films.push({...other,title})
+  copy.items[other.id]=structuredClone(copy.items[f.id])
+  assert.equal((await tryRow(base,copy)).length,0)
+  assert.equal(cachedPairs(copy,now).length,0)
+  copy.catalog.films.pop()
+ }
+ for(const change of [{year:'2024'},{title:f.title+'2024'},{title:f.title+' 2 '+f.year},{subjectId:'7777777'},
+    {area:'日本'},{actors:'演员甲,演员乙,演员甲'},{actors:'演员乙,演员丙,未知'},{externalId:''},{kind:'剧集'},
+    {episodes:[base.episodes[0],base.episodes[0]]},{episodes:[{...base.episodes[0],title:'剪辑'}]}]){
+  assert.equal((await tryRow({...base,...change})).length,0)
+ }
+ assert.equal((await tryRow({...base,episodes:[{...base.episodes[0],url:makeRow(s,f,{line:8}).episodes[0].url}]},s,8)).length,0)
+ assert(!admitPair(f,entry,q,good))
+ assert(!admitPair(f,entry,{...q,x:{...q.x,title:'另一部'}},good,6000))
+ s.timings[digest(orig.url)]=5700
+ assert.equal(referenceChecks(s,[q]).length,0)
+ for(const change of [{frameChecks:2},{overlay:true},{duration:6100}]){
+  assert.equal(resultNew(s,[{q,r:{...good,...change}}],{},now).size,0)
+ }
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,1)
+ assert.equal(entry.lines.length,2)
+})
+
+test('One film from repeated listings cannot occupy two slots of the same pilot batch',async()=>{
+ const s=initial(2,2),films=s.catalog.films.filter(f=>f.kind==='电影')
+ s.catalog.films=films
+ s.pilotHealth={'251':{proven:true,misses:0,adopted:3,tested:3,until:0}}
+ const opts={large:true,wait:async()=>{},fetcher:async(p,{query})=>{
+  const f=films.find(f=>f.title===query)
+  if(!f||p.line!==251)return []
+  const row=makeRow(s,f,{line:8})
+  return ['first','second'].map(part=>({...row,episodes:row.episodes.map(ep=>({...ep,
+   url:ep.url.replace(hosts[8],p.hosts[0]).replace('/new/','/'+part+'/')}))}))
+ }}
+ const stats={}
+ const list=await pilotSearch(s,films.map(f=>({film:{id:f.id}})),now,stats,opts)
+ assert.equal(stats.pilots[251].matches,4)
+ assert.equal(list.length,2)
+ assert.equal(new Set(list.map(q=>q.x.id)).size,2)
+})
+
+test('Metadata leads prioritize a limited lookup only and cannot generate matches on their own',async()=>{
+ const leads=JSON.parse(readFileSync(new URL('./standby-leads.json',import.meta.url)))
+ const editions=JSON.parse(readFileSync(new URL('./local-editions.json',import.meta.url)))
+ const s=initial(90,2)
+ const shows=s.catalog.films.filter(f=>f.kind==='剧集')
+ const movies=s.catalog.films.filter(f=>f.kind==='电影')
+ for(const [i,rec] of editions.entries()){
+  const f=shows.at(-1-i)
+  s.items[rec.id]=s.items[f.id];delete s.items[f.id]
+  Object.assign(f,{id:rec.id,title:rec.title,year:rec.year,area:rec.area,doubanId:null})
+ }
+ for(const [i,sub] of leads.movies.slice(0,10).entries())movies.at(-1-i).doubanId=sub
+ const queries=[]
+ const fetcher=async(p,{query})=>{queries.push(query);return []}
+ const {pool,stats}=await run(s,null,{sites:sites.slice(0,1),fetcher})
+ assert.equal(pool.length,0)
+ assert(stats.pairSearch.localPicks+stats.pairSearch.filmPicks<=8)
+ assert(queries.length<=96)
+ assert(stats.pairSearch.filmPicks>0)
+ for(const rec of editions)assert(queries.includes(rec.term))
+ assert(queries.includes(movies.at(-1).title)||stats.pairSearch.filmPicks===5)
+})
+
+test('The newly confirmed transport belongs only to its directory and cannot introduce a manifest',()=>{
+ const h='xgplay18.dibgrt.com'
+ assert.deepEqual(Object.keys(segmentHosts).filter(id=>segmentHosts[id].includes(h)),['251'])
+ assert(!allowedHosts.includes(h))
+ const global=createRequestPolicy(allowedHosts)
+ const pilot=createRequestPolicy([...allowedHosts,...segmentHosts[251]])
+ for(const url of ['https://'+h+'/f/part-6.ts','https://'+h+'/f/part-6.ts?type=original']){
+  assert(!global.allows(url))
+  assert(pilot.allows(url))
+ }
+ assert(!mediaOK('https://'+h+'/f/index.m3u8',251))
+ assert(!pilot.allows('https://xgplay18.dibgrt.com.example/f/part-6.ts'))
+ assert(!pilot.allows('https://xgplay99.dibgrt.com/f/part-6.ts'))
+})

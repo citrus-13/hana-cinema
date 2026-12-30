@@ -55,5 +55,6 @@ export function confirmedTrack(f,entry,q,report,prior){
 const originalLeads=new Set(['2357711','25837262','26340419','1827955','2357703','2279152','2286642'])
 const hints=JSON.parse(readFileSync(new URL('./standby-leads.json',import.meta.url)))
 const englishLeads=new Set(hints.dualAudio)
+export const movieLeads=new Set(hints.movies||[])
 export const complementarySubjects=new Set([...hints.complement,...englishLeads])
 export const audioLead=(id,num)=>num===251?englishLeads.has(id):originalLeads.has(id)||englishLeads.has(id)

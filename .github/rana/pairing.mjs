@@ -1,5 +1,6 @@
+import {localEditions,localTiming} from './local-editions.mjs'
 import {identifySeason} from './season-backfill.mjs'
-import {movieTrack,audioIdentity,confirmedTrack,audioLead} from './audio-editions.mjs'
+import {movieTrack,audioIdentity,confirmedTrack,audioLead,movieLeads} from './audio-editions.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fetchFeed} from './feeds.mjs'
 import {sameSeasonEdition} from './discovery.mjs'
@@ -80,7 +81,22 @@ function firstSeason(f,row){
  return season?.number===1&&season.key===norm(row.title)&&!identifySeason(row.title)&&
    sameCredits(f,{...row,title:f.title})
 }
-function match(f,row){
+// This directory disambiguates homonyms by appending the release year.
+// Allow this precise suffix only on a known feature. Missing catalog IDs
+// require a unique local title, matching country, cast and actual runtime.
+function featureYear(f,row,num){
+ if(num!==12||!f?.doubanId||f.kind!=='电影'||f.episodeCount!==1||row?.kind!=='电影'||
+    row.subjectId||row.audioEdition||row.year!==f.year||!(/^(?:19|20)\d{2}$/u.test(f.year))||
+    !/^\d{1,12}$/u.test(row.externalId)||norm(f.title).length<2||/^\d+$/u.test(norm(f.title))||
+    norm(row.title)!==norm(f.title)+f.year||row.episodes?.length!==1||row.episodes[0].key!=='1'||
+    !/^(?:HD(?:中字|高清)?|正片|高清|1080P)$/iu.test(row.episodes[0].title))return false
+ const areas=names(row.area),cast=names(row.actors)
+ return [...names(f.area)].some(a=>areas.has(a)&&!['海外','欧美','大陆地区','其它'].includes(a))&&
+   [...names(f.actors)].filter(a=>cast.has(a)).length>=3
+}
+export const yearCandidate=q=>q?.group==='pair'&&q.num===12&&q.row?.kind==='电影'&&
+ !q.row.subjectId&&!!q.x?.title&&norm(q.row.title)===norm(q.x.title)+q.x.year
+function match(f,row,num){
  if(!f||row.year!==f.year||excluded(row)||paidRelease(row))return false
  if(row.kind!==f.kind)return animatedFeature(f,row)
  if(f.doubanId&&row.subjectId){
@@ -88,7 +104,7 @@ function match(f,row){
   if(row.seasonSize!==undefined)return row.seasonSize===f.episodeCount&&firstSeason(f,row)
   return fits(row,target(f),f.kind==='剧集')||sameSeasonEdition(row,target(f))
  }
- return sameCredits(f,row)
+ return sameCredits(f,row)||featureYear(f,row,num)
 }
 function doublePart(ep){
  const parts=coveredParts(ep)
@@ -102,7 +118,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return !!q.row?.audioEdition||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return !!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -115,20 +131,25 @@ export function referenceChecks(s,pending,limit=16){
   const film=films.get(q.x.film?.id)
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
   const l=ep&&readyRoutes(ep,film)[0]
-  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=3600)continue
-  seen.add(l.url);out.push({film,ep,l,reference:true})
+  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=(q.localEdition?900:3600))continue
+  seen.add(l.url);out.push({film,ep,l,reference:true,...(q.localEdition?{historical:true}:{})})
  }
  return out
 }
 export function admitPair(f,entry,q,r,prior){
+ const binding=localEditions.binding(q.num,q.row,q.ep)
+ if(q.localEdition||binding){
+  if(q.group!=='pair'||!q.localEdition||!binding||q.x.localId!==binding.rec.id||!localTiming(r,prior)||
+    !localEditions.same(binding,f,entry,q.row,q.ep,q.num))return false
+ }
  if(!f||!entry||!r?.ok||r?.overlay!==false||!Number.isInteger(r.frameChecks)||
     r.frameChecks<(!q.x.tv||q.ep.key==='1'||doublePart(q.ep)?3:2)||r.width<640||r.height<360||
     !ordinary.has(q.num)||f.credit||!(f.kind==='电影'||overseas(f))||
     id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||!samePart(f,entry,q.ep,q.row.subjectId)||
-    !match(f,{...q.row,episodes:[q.ep]})||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
+    !binding&&!match(f,{...q.row,episodes:[q.ep]},q.num)||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
     !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
  if(f.kind==='电影'&&(!audioIdentity(f,q.row,q.ep,q.num)||q.row.audioEdition&&!confirmedTrack(f,entry,q,r,prior)))return false
- if((f.kind!==q.row.kind||doublePart(q.ep))&&
+ if((f.kind!==q.row.kind||doublePart(q.ep)||featureYear(f,{...q.row,episodes:[q.ep]},q.num))&&
     (q.group!=='pair'||!Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<3600||r.duration<3600||
      Math.abs(prior-r.duration)>Math.max(120,prior*.05)))return false
  if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
@@ -155,9 +176,16 @@ function index(state,now){
  }
  return {byId,byTitle,ready,allURLs}
 }
-function select(idx,row){
- const f=row.subjectId&&idx.byId.has(row.subjectId)?idx.byId.get(row.subjectId):idx.byTitle.get(titleID(row))
- if(!f||!idx.ready.has(f.id)||f.doubanId&&idx.byId.get(f.doubanId)!==f||!match(f,row))return
+function select(idx,row,num){
+ let f=row.subjectId&&idx.byId.has(row.subjectId)?idx.byId.get(row.subjectId):idx.byTitle.get(titleID(row))
+ if(num===12&&!row.subjectId&&row.kind==='电影'&&/^(?:19|20)\d{2}$/u.test(row.year)&&
+    norm(row.title).endsWith(row.year)){
+  const key=titleID({...row,title:norm(row.title).slice(0,-4)})
+  if(idx.byTitle.has(key)&&idx.byTitle.has(titleID(row)))return
+  const exact=idx.byTitle.get(key)
+  if(featureYear(exact,row,num))f=exact
+ }
+ if(!f||!idx.ready.has(f.id)||f.doubanId&&idx.byId.get(f.doubanId)!==f||!match(f,row,num))return
  return f
 }
 function standbySlot(state,idx,f,ep,num,now){
@@ -175,7 +203,7 @@ function standbySlot(state,idx,f,ep,num,now){
  return original
 }
 // Store only the matching public identity, never an entire provider response.
-export function pairRows(state,idx,num,row,now,at=now){
+export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
  if(row?.episodes?.length===2&&['电影','动漫'].includes(row.kind)){
   row=movieTrack(idx.byId.get(row.subjectId),row,num)
   if(!row)return []
@@ -188,21 +216,27 @@ export function pairRows(state,idx,num,row,now,at=now){
     !mainPart(row,e,now)||!episodeEligible(hint,e))||new Set(row.episodes.map(e=>e.url)).size!==hint.episodeCount)return []
   row={...row,seasonSize:hint.episodeCount}
  }
- const f=select(idx,row)
- if(!f)return []
+ const normal=select(idx,row,num)
+ if(!normal&&row.kind!=='剧集')return []
  const slim=Object.fromEntries(['title','year','kind','area','subjectId','externalId','genres','actors','alias'].filter(k=>typeof row[k]==='string').map(k=>[k,row[k]]))
  if(Object.values(slim).some(x=>x.length>1600))return []
  if(row.audioEdition)slim.audioEdition=row.audioEdition
  if(row.seasonSize!==undefined)slim.seasonSize=row.seasonSize
  const out=[]
  for(const ep of row.episodes){
+  const binding=localEditions.binding(num,row,ep)
+  const f=binding?idx.ready.get(binding.rec.id):normal
+  if(!f)continue
+  if(binding&&(idx.byTitle.get(titleID(f))!==f||!fromCache&&
+    (row.episodes.length!==binding.rec.size||row.episodes.some((e,i)=>e.key!==String(i+1)))))continue
   if(f.kind==='电影'&&!audioIdentity(f,slim,ep,num))continue
   const slot=standbySlot(state,idx,f,ep,num,now)
   if(!slot||!mainPart(row,ep,now)||!samePart(f,slot,ep,row.subjectId))continue
+  if(binding&&!localEditions.same(binding,f,slot,slim,ep,num))continue
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
   if(!acceptable({...slim,episodes:[ep]},num))continue
   const part={key:ep.key,title:ep.title,url:ep.url}
-  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot)})
+  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot),...(binding?{localEdition:true}:{})})
  }
  return out
 }
@@ -241,9 +275,15 @@ function seriesWindow(state,idx,rotation,found,now){
  const budget=Math.min(8,Math.max(0,96-terms.size))
  const recent=new Map(Object.entries(state.pairSearched||{}).filter(([hash,at])=>
   /^[0-9a-f]{64}$/.test(hash)&&Number.isSafeInteger(at)&&at>now-6*hour&&at<=now))
- const groups=new Map(),movies=[]
+ const groups=new Map(),movies=[],reviewed=[]
  for(const f of idx.ready.values()){
-  if(f.kind==='电影'&&audioLead(f.doubanId)&&idx.byId.get(f.doubanId)===f&&
+  if(f.kind==='剧集'&&!f.doubanId&&idx.byTitle.get(titleID(f))===f){
+   const x=target(f),term=localEditions.term(x)
+   if(term&&!terms.has(term)&&!recent.has(digest(term))&&
+      state.items[f.id].some(e=>single(state,f,e,now)&&!present.has(x.id+'|'+e.key)))reviewed.push(x)
+   continue
+  }
+  if(f.kind==='电影'&&(audioLead(f.doubanId)||movieLeads.has(f.doubanId))&&idx.byId.get(f.doubanId)===f&&
     !terms.has(f.title)&&!present.has(f.doubanId+'|1')&&!recent.has(digest(f.title))&&
     readyRoutes(state.items[f.id][0],f).length===1)movies.push(target(f))
   if(f.kind!=='剧集'||!f.doubanId||idx.byId.get(f.doubanId)!==f)continue
@@ -260,10 +300,12 @@ function seriesWindow(state,idx,rotation,found,now){
  const extra=[...groups.values()].filter(g=>g.need>=8)
   .sort((a,b)=>b.need-a.need||b.best-a.best||a.x.id.localeCompare(b.x.id)).slice(0,budget)
  const ordered=rotation.slice()
- const filmPicks=movies.sort((a,b)=>Number(audioLead(b.id,251))-Number(audioLead(a.id,251))||
-  a.id.localeCompare(b.id)).slice(0,Math.max(0,Math.min(8,96-terms.size-extra.length)))
- ordered.splice(6,0,...filmPicks,...extra.map(g=>g.x))
- return {ordered,filmPicks:filmPicks.length,ids:new Set(extra.flatMap(g=>g.ids)),size:extra.length,need:extra.reduce((n,g)=>n+g.need,0),
+ const spare=Math.max(0,Math.min(8,96-terms.size-extra.length))
+ const localPicks=reviewed.slice(0,Math.min(3,spare))
+ const filmPicks=movies.sort((a,b)=>Number(movieLeads.has(b.id))-Number(movieLeads.has(a.id))||
+  Number(audioLead(b.id,251))-Number(audioLead(a.id,251))||a.id.localeCompare(b.id)).slice(0,spare-localPicks.length)
+ ordered.splice(6,0,...localPicks,...filmPicks,...extra.map(g=>g.x))
+ return {ordered,localPicks:localPicks.length,filmPicks:filmPicks.length,ids:new Set(extra.flatMap(g=>g.ids)),size:extra.length,need:extra.reduce((n,g)=>n+g.need,0),
   commit(done){
    // Only record successful catalog responses. The normal rotation above
    // remains free to retry earlier. Store neither raw queries nor links.
@@ -375,7 +417,7 @@ function collect(s,now){
  for(const q of [...(s.pairQueue||[]),...(s.batchQueue||[]),...(s.queue||[])]){
   if(!q.ep||!q.row||!q.x||q.x.id!==q.row.subjectId&&q.group!=='pair')continue
   if(q.row.kind==='动漫'&&(q.group!=='pair'||q.row.episodes&&q.row.episodes.length!==1))continue
-  for(const t of pairRows(s,idx,q.num,{...q.row,episodes:[q.ep]},now,q.at))if(t.x.id===q.x.id)keep(t)
+  for(const t of pairRows(s,idx,q.num,{...q.row,episodes:[q.ep]},now,q.at,!!q.localEdition))if(t.x.id===q.x.id)keep(t)
  }
  return {idx,found,keep}
 }
@@ -430,7 +472,7 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  const pool=[...found.values()]
  const pilot=job.pilots?await pilotSearch(s,focus.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000,ordinary:new Set(pool.map(routeID))}):[]
  stats.pairSearch={cached,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length,
-  focusTerms:focus.size,focusGaps:focus.need,filmPicks:focus.filmPicks,
+  focusTerms:focus.size,focusGaps:focus.need,filmPicks:focus.filmPicks,localPicks:focus.localPicks,
   focusFound:new Set([...pool,...pilot].filter(q=>focus.ids.has(q.x.id)).map(routeID)).size}
  return {pool,pilot,focusIds:focus.ids}
 }

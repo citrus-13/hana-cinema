@@ -1,3 +1,4 @@
+import {localEditions} from './local-editions.mjs'
 import {movieTrack,audioIdentity,complementarySubjects} from './audio-editions.mjs'
 import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm,episodeEligible} from './rules.mjs'
 import {readyRoutes,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
@@ -41,6 +42,8 @@ export function priorityWindow(state,byId,now,large,accelerate=false){
 }
 export const lookupTerm=x=>{
  if(!x.tv)return x.title
+ const term=localEditions.term(x)
+ if(term)return term
  const base=identifySeason(x.title)?.name||x.title.replace(/\s+(?:完结篇|完結篇)$/u,'')
  return norm(base).length>=2?base:x.title
 }
@@ -153,7 +156,19 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   }
   if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
   const sustained=last.proven&&!last.misses&&last.adopted>=2&&last.tested>0&&last.adopted/last.tested>=.65
-  const candidates=[],cap=last.proven?(large?(sustained?48:24):8):2
+  // Increase this one established catalog's batch only when both the
+  // last real pass and its recent, decaying playback history support it.
+  // Keep the search, concurrency and deadline ceilings unchanged.
+  const history=state.pairPerformance?.[p.line]
+  const strong=large&&p.line===251&&sustained&&last.tested>=40&&last.adopted<=last.tested&&
+   last.adopted>=last.tested*.85&&history?.tried>=60&&history.saved<=history.tried&&
+   history.saved>=history.tried*.8&&history.quiet<=history.saved&&history.quiet>=history.saved*.90&&
+   !p.hosts.some(h=>state.mediaCooldown?.[h]>now)
+  const candidates=[],cap=!last.proven?2:!large?8:strong?96:sustained?48:24
+  metrics.limit=cap
+  // Several entries in one directory can point to the same film or
+  // episode. Reserve at most one slot per target before spending the cap.
+  const occupied=new Set()
   const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
   if(p.checks?.length&&!last.proven){
    // Try one known film and one series before spending a whole pilot on
@@ -187,8 +202,8 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
      metrics.matches+=parts.length
      for(const q of parts){
       if(candidates.length===cap||!last.proven&&candidates.some(t=>t.x.id===q.x.id))break
-      if(seen.has(q.ep.url))continue
-      candidates.push(q);seen.add(q.ep.url)
+      if(seen.has(q.ep.url)||occupied.has(partID(q)))continue
+      candidates.push(q);seen.add(q.ep.url);occupied.add(partID(q))
      }
     }
    }catch(error){
