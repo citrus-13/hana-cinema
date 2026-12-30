@@ -1,0 +1,256 @@
+import {setTimeout as delay} from 'node:timers/promises'
+import {fetchFeed} from './feeds.mjs'
+import {sameSeasonEdition} from './discovery.mjs'
+import {readyRoutes,distinctOrigin,mainPart,paidRelease,compareParts,overlapsPair} from './coverage.mjs'
+import {providers,acceptable,mediaOK,digest,onHold,flagged,fits,episodeEligible,norm,pairBinding,pairMatches,episodeBinding} from './rules.mjs'
+import {lookupTerm,pilotSearch} from './standby.mjs'
+import {overseas} from './series-priority.mjs'
+import {excluded} from './selection.mjs'
+import {candidatePassed} from './alternatives.mjs'
+
+const hour=3600000
+const ordinary=new Set(providers.map(p=>p.line))
+const routeID=q=>q.x.id+'|'+q.ep.key
+const id=f=>f.doubanId||'local-'+f.id
+const titleID=f=>norm(f.title)+'|'+f.year+'|'+f.kind
+const target=f=>({id:id(f),...(!f.doubanId?{localId:f.id}:{}),title:f.title,year:f.year,rate:f.rating||'',tv:f.kind==='剧集',film:{id:f.id}})
+const names=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>x.length>=2&&!['未知','佚名','不详','其他','主演'].includes(x)))
+const single=(state,f,e,now)=>mainPart(f,e,now)&&episodeEligible(f,e)&&readyRoutes(e,f).length===1
+function eligible(s,f,now){
+ return !!f.year&&!f.credit&&(f.kind==='电影'||overseas(f))&&!excluded(f)&&!paidRelease(f)&&
+  !s.catalog.cinema?.retry?.[f.id]&&(f.kind!=='电影'||s.items[f.id]?.length===1)&&
+  s.items[f.id]?.some(e=>single(s,f,e,now))
+}
+
+// Missing identifiers require one unambiguous exact edition plus at least
+// two independently matching credits. Never infer or write a subject ID.
+export function sameCredits(f,row){
+ if(titleID(f)!==titleID(row))return false
+ const credits=names(row.actors)
+ return [...names(f.actors)].filter(a=>credits.has(a)).length>=2
+}
+function match(f,row){
+ if(!f||row.year!==f.year||row.kind!==f.kind||excluded(row)||paidRelease(row))return false
+ if(f.doubanId&&row.subjectId){
+  if(row.subjectId!==f.doubanId)return false
+  return fits(row,target(f),f.kind==='剧集')||sameSeasonEdition(row,target(f))
+ }
+ return sameCredits(f,row)
+}
+export function admitPair(f,entry,q,r){
+ if(!f||!entry||!r?.ok||r?.overlay!==false||!Number.isInteger(r.frameChecks)||
+    r.frameChecks<(!q.x.tv||q.ep.key==='1'?3:2)||r.width<640||r.height<360||
+    !ordinary.has(q.num)||f.credit||!(f.kind==='电影'||overseas(f))||
+    id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||entry.key!==q.ep.key||
+    !match(f,{...q.row,episodes:[q.ep]})||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
+    !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
+ if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
+ const live=readyRoutes(entry,f)
+ return live.length===1&&distinctOrigin(live[0],{provider:q.num,url:q.ep.url})&&
+  new URL(live[0].url).pathname!==new URL(q.ep.url).pathname
+}
+
+export function pairTotals(s){
+ const totals={movies:[0,0,0],overseas:[0,0,0]}
+ for(const f of s.catalog.films){
+  const counts=f.kind==='电影'?totals.movies:overseas(f)?totals.overseas:null
+  if(counts)for(const e of s.items[f.id])counts[readyRoutes(e,f).length]++
+ }
+ return totals
+}
+
+function index(state,now){
+ const byId=new Map(),byTitle=new Map(),ready=new Map(),allURLs=new Set()
+ const add=(map,key,f)=>map.set(key,map.has(key)?null:f)
+ for(const f of state.catalog.films){
+  if(f.doubanId)add(byId,f.doubanId,f)
+  add(byTitle,titleID(f),f)
+  for(const ep of state.items[f.id])for(const l of ep.lines)allURLs.add(l.url)
+  if(eligible(state,f,now))ready.set(f.id,f)
+ }
+ return {byId,byTitle,ready,allURLs}
+}
+function select(idx,row){
+ const f=row.subjectId&&idx.byId.has(row.subjectId)?idx.byId.get(row.subjectId):idx.byTitle.get(titleID(row))
+ if(!f||!idx.ready.has(f.id)||f.doubanId&&idx.byId.get(f.doubanId)!==f||!match(f,row))return
+ return f
+}
+function standbySlot(state,idx,f,ep,num,now){
+ if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!/^[1-9]\d{0,2}$/.test(ep.key)||
+    onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
+ const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
+ if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
+ const main=readyRoutes(original,f)[0]
+ if(!distinctOrigin(main,{provider:num,url:ep.url})||new URL(main.url).pathname===new URL(ep.url).pathname)return
+ const h=digest(ep.url)
+ if((state.failedParts?.[h]||0)>now-24*hour||(state.overlayHits?.[h]||0)>now-14*24*hour||
+    (state.probeRetry?.[h]||0)>now||state.misses?.[h])return
+ const bound=episodeBinding(ep.url)
+ if(bound&&(bound.id!==f.id||bound.key!==ep.key||bound.provider!==String(num)))return
+ if(pairBinding(ep.url)&&!pairMatches(f,ep,ep.url,num))return
+ return original
+}
+// Store only the matching public identity, never an entire provider response.
+export function pairRows(state,idx,num,row,now,at=now){
+ if(!ordinary.has(num)||!Array.isArray(row.episodes)||!row.episodes.length||row.episodes.length>400||
+    row.kind==='电影'&&row.episodes.length!==1||!Number.isFinite(at)||at>now||at<now-36*hour)return []
+ const f=select(idx,row)
+ if(!f)return []
+ const slim=Object.fromEntries(['title','year','kind','area','subjectId','externalId','genres','actors','alias'].filter(k=>typeof row[k]==='string').map(k=>[k,row[k]]))
+ if(Object.values(slim).some(x=>x.length>1600))return []
+ const out=[]
+ for(const ep of row.episodes){
+  if(!standbySlot(state,idx,f,ep,num,now)||!mainPart(row,ep,now))continue
+  if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
+  if(!acceptable({...slim,episodes:[ep]},num))continue
+  const part={key:ep.key,title:ep.title,url:ep.url}
+  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair'})
+ }
+ return out
+}
+
+export function pairWindow(state,idx,counts=[30,50,5]){
+ const rows=[...idx.ready.values()].filter(f=>!f.doubanId||idx.byId.get(f.doubanId)===f)
+ const keys=['pairMovieAfter','pairShowAfter','pairLocalAfter']
+ const lists=keys.map((key,i)=>{
+  const sorted=rows.filter(f=>(!f.doubanId?2:Number(f.kind==='剧集'))===i).sort((a,b)=>a.id.localeCompare(b.id))
+  const start=Math.max(0,sorted.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
+  return sorted.slice(start).concat(sorted.slice(0,start)).slice(0,counts[i])
+ })
+ const ordered=[]
+ for(let i=0;i<Math.max(...lists.map(v=>v.length));i++)for(const list of lists)if(list[i])ordered.push(target(list[i]))
+ return {ordered,commit(done){
+  for(const [i,list] of lists.entries())for(const f of list){
+   if(!done.has(lookupTerm(target(f))))break
+   state[keys[i]]=f.id
+  }
+ }}
+}
+function weight(state,q,idx){
+ const f=idx.ready.get(q.x.film.id)
+ const other=state.items[f.id].some(e=>readyRoutes(e,f).some(l=>l.provider===String(q.num)))
+ const p=state.pairPerformance?.[q.num]
+ const rate=(Number(p?.saved||0)+3)/(Number(p?.tried||0)+6)
+ return Math.round(rate*60)+(other?16:0)+(q.row.subjectId&&f.doubanId?12:0)+(pairBinding(q.ep.url)?5:0)
+}
+export function selectPairs(candidates,limit,occupied=[]){
+ const used=new Set(occupied.map(routeID)),seen=new Set(occupied.map(q=>q.ep.url))
+ const movies=[],seasons=new Map(),loads=new Map()
+ const top=new Map()
+ for(const q of candidates){
+  const k=routeID(q)
+  if(used.has(k)||seen.has(q.ep.url))continue
+  if(!top.has(k))top.set(k,[])
+  top.get(k).push(q)
+ }
+ for(const rows of top.values()){
+  const q=rows[0]
+  if(!q.x.tv){movies.push(rows);continue}
+  if(!seasons.has(q.x.id))seasons.set(q.x.id,[])
+  seasons.get(q.x.id).push(rows)
+ }
+ const out=[]
+ function choose(rows){
+  if(out.length>=limit)return
+  const merit=q=>q.score-Math.floor((loads.get(q.num)||0)/6)
+  const q=rows.filter(t=>!seen.has(t.ep.url)).sort((a,b)=>merit(b)-merit(a))[0]
+  if(!q)return
+  loads.set(q.num,(loads.get(q.num)||0)+1)
+  seen.add(q.ep.url)
+  out.push(q)
+ }
+ for(const a of movies.splice(0,Math.ceil(limit/5)))choose(a)
+ const groups=[...seasons.values()]
+ for(const g of groups)g.sort((a,b)=>compareParts(a[0].ep,b[0].ep))
+ for(let i=0;out.length<limit&&groups.some(g=>g.length>i);i+=8){
+  for(const g of groups)for(const a of g.slice(i,i+8))choose(a)
+ }
+ for(const a of movies)choose(a)
+ return out
+}
+export function rescuePairs(candidates,tests,limit){
+ const retry=new Map(),passed=new Set(),urls=new Set()
+ for(const t of tests){
+  const k=routeID(t.q)
+  urls.add(t.q.ep.url)
+  if(t.r?.error==='deferred')continue
+  if(candidatePassed(t))passed.add(k)
+  else retry.set(k,t.q.num)
+ }
+ return selectPairs(candidates.filter(q=>retry.has(routeID(q))&&!passed.has(routeID(q))&&
+   retry.get(routeID(q))!==q.num&&!urls.has(q.ep.url)),limit)
+}
+export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=delay,sites=providers,deadline=Date.now()+210000}={}){
+ const idx=index(s,now),found=new Map(),done=new Set()
+ const keep=q=>{if(!found.has(q.ep.url)){q.score=weight(s,q,idx);found.set(q.ep.url,q)}}
+ for(const q of [...(s.pairQueue||[]),...(s.batchQueue||[]),...(s.queue||[])]){
+  if(!q.ep||!q.row||!q.x||q.x.id!==q.row.subjectId&&q.group!=='pair')continue
+  for(const t of pairRows(s,idx,q.num,{...q.row,episodes:[q.ep]},now,q.at))if(t.x.id===q.x.id)keep(t)
+ }
+ const cached=new Set([...found.values()].map(routeID)).size
+ const window=pairWindow(s,idx,cached>=420?[14,17,3]:[30,50,5])
+ const groups=[...new Set(window.ordered.map(lookupTerm))].filter(t=>norm(t).length>=1&&t.length<=90)
+ stats.backupPlanned=window.ordered.length
+ stats.pendingTV=window.ordered.filter(t=>t.tv).length
+ stats.pendingMovies=window.ordered.length-stats.pendingTV
+ stats.sources={}
+ const cooldown=s.pairCooldown??={}
+ const active=sites.filter(p=>!(cooldown[p.line]>now&&cooldown[p.line]<=now+24*hour))
+ await Promise.all(active.map(async p=>{
+  const m=stats.sources[p.line]={requests:0,nonempty:0,errors:0,matched:0}
+  let consecutive=0
+  for(const query of groups){
+   if(Date.now()>deadline)break
+   if(m.requests)await wait(1100)
+   m.requests++
+   try{
+    const rows=await fetcher(p,{mode:'search',query,timeoutMs:6500})
+    consecutive=0
+    done.add(query)
+    if(rows.length)m.nonempty++
+    for(const row of rows){
+     const rowsForFilm=pairRows(s,idx,p.line,row,now)
+     m.matched+=rowsForFilm.length
+     for(const q of rowsForFilm)keep(q)
+    }
+   }catch(error){
+    m.errors++;consecutive++
+    const code=Number(error.httpStatus)
+    m.reason=Number.isInteger(code)&&code>=100&&code<=599?'HTTP '+code:'transport'
+    if([401,403,418,429].includes(code)){cooldown[p.line]=now+24*hour;break}
+    if(consecutive>=3||m.errors>=6){cooldown[p.line]=now+3*hour;break}
+   }
+  }
+  if(m.requests>m.errors)stats.feeds++
+  stats.feedErrors+=m.errors
+ }))
+ window.commit(done)
+ stats.backupSearches=window.ordered.filter(q=>done.has(lookupTerm(q))).length
+ stats.backlogScanned=stats.backupSearches
+ stats.queriesSaved=stats.backupSearches-done.size
+ const pool=[...found.values()]
+ const pilot=job.pilots?await pilotSearch(s,window.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000}):[]
+ stats.pairSearch={cached,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length}
+ return {pool,pilot}
+}
+export function rememberPairs(s,pool,tested,adopted,stats){
+ const performance=s.pairPerformance??={},bySite=stats.pairResults={}
+ const tried=new Set(),done=new Set()
+ for(const {q,r} of tested){
+  if(q.group!=='pair'&&q.group!=='standby')continue
+  const m=bySite[q.num]??={tried:0,saved:0,overlays:0}
+  m.tried++
+  if(adopted.has(q.ep.url)){m.saved++;done.add(routeID(q))}
+  if(r?.overlay)m.overlays++
+  tried.add(q.ep.url)
+ }
+ for(const [id,m] of Object.entries(bySite)){
+  const prev=performance[id]||{saved:0,tried:0},keep=Math.min(.75,120/Math.max(1,prev.tried))
+  performance[id]={saved:m.saved+Math.round(prev.saved*keep),tried:m.tried+Math.round(prev.tried*keep)}
+ }
+ const pending=pool.filter(q=>!tried.has(q.ep.url)&&!done.has(routeID(q)))
+ const leaders=selectPairs(pending,1200)
+ const urls=new Set(leaders.map(q=>q.ep.url))
+ s.pairQueue=[...leaders,...pending.filter(q=>!urls.has(q.ep.url))].slice(0,1600)
+ stats.pairSearch.retained=s.pairQueue.length
+}

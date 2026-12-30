@@ -119,7 +119,7 @@ export function rememberFailures(state,results,now,adopted){
  }
  state.probeRetry=Object.fromEntries(Object.entries(retry).slice(-1000))
  state.overlayHits=overlayHolds(held,now)
- state.failedParts=Object.fromEntries(failed.slice(-1500))
+ state.failedParts=Object.fromEntries(failed.slice(-9000))
 }
 
 const partOrder={上:'1',中:'2',下:'3'}

@@ -11,6 +11,8 @@
       "v.fengbao15.com"
     ],
     "checks": [
+      "38518767",
+      "38521318",
       "36903929",
       "36808876"
     ]
@@ -101,6 +103,64 @@
     "checks": [
       "37447622",
       "38220877"
+    ]
+  },
+  {
+    "line": 19,
+    "provider": "樱花资源",
+    "endpoint": "https://yhzy.cc/api.php/provide/vod",
+    "format": "JSON",
+    "hosts": [
+      "vod12.wgslsw.com",
+      "vod2.wgslsw.com",
+      "vod3.wgslsw.com",
+      "vod4.wgslsw.com",
+      "vod11.wgslsw.com"
+    ],
+    "checks": [
+      "38368397",
+      "36919681",
+      "1950148"
+    ],
+    "segments": [
+      "v1.bbcd90.com",
+      "v1.ijkl23.com",
+      "v1.kkll33.com",
+      "v12.adfg8.vip",
+      "v2.eefg11.com",
+      "v2.nnoo44.com",
+      "v2.rstu66.com",
+      "v2.uvwx78.com",
+      "v3.jkll23.com",
+      "v3.qrst66.com"
+    ]
+  },
+  {
+    "line": 155,
+    "provider": "速播资源",
+    "endpoint": "https://subocj.com/api.php/provide/vod",
+    "format": "JSON",
+    "hosts": [
+      "play.subokk.com"
+    ],
+    "checks": [
+      "3286543",
+      "3286552"
+    ]
+  },
+  {
+    "line": 197,
+    "provider": "大众资源",
+    "endpoint": "https://cdn.dzzyapi.com/api.php/provide/vod",
+    "format": "JSON",
+    "hosts": [
+      "cdn.dzzybf1.com",
+      "cdn.dzzybf2.com"
+    ],
+    "checks": [
+      "27185590",
+      "26718795",
+      "36919681"
     ]
   }
 ]

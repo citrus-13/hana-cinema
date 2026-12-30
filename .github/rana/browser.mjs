@@ -195,13 +195,22 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
           capLevelToPlayerSize: false, enableWorker: false, lowLatencyMode: false, backBufferLength: 0,
           manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 0 })
         hls.on(Engine.Events.ERROR, (_, data) => {
+          const status=Number(data.response?.code)
+          if (status===429) { void finish('rateLimited'); return }
+          if (status===401 || status===403) { void finish('accessDenied'); return }
           if (data.fatal || ['manifestLoadError', 'levelLoadError', 'fragLoadError'].includes(data.details)) void finish('hlsError')
         })
         hls.on(Engine.Events.LEVEL_LOADED, (_, data) => {
           if (done) return
           const text = data.details.m3u8 || ''
           const explicit = (text.match(/^#[^\r\n]*(?:\bCUE-OUT\b|\bSCTE35(?:-OUT|-IN|-CMD)?\b)[^\r\n]*/gim) ?? []).length
-          adSignals = Math.max(adSignals, explicit)
+          // A separate short opener on these playlists is a warning, not
+          // enough evidence to remove or skip any part of the actual film.
+          const fragments19 = data.details.fragments || []
+          const opener = String(provider)==='19' && fragments19.length>1 &&
+            fragments19[0].cc!==fragments19[1].cc && Math.abs(fragments19[0].duration-5.25)<.025 &&
+            String(fragments19[0].url).startsWith('https://ts1.yhzybf.com/')
+          adSignals = Math.max(adSignals, explicit, Number(opener))
           const fragments = data.details.fragments.map(({ cc, start, duration }) => ({ cc, start, duration }))
           qualityWork = qualityWork.then(async () => {
             try { adSignals = Math.max(adSignals, await window.ranaBreakCount(provider, fragments)) }
@@ -274,7 +283,42 @@ async function probeOne(browser, target, policy, bundle, timeout) {
   }
 }
 
-export async function probeBatch(targets, { parallel = 3, timeout = 14000, deadline = Infinity, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
+// Keep independent origins moving even when a season is served by one host.
+// The limit is per playback, not per HLS fragment. Keep indices aligned with
+// callers; mutable counters never contain addresses or browser data.
+export async function playQueue(queue,parallel,check,activity={},pause=new Set()){
+  const lanes=integer(parallel,3,1,5)
+  const hosts=new Map(),sources=new Map()
+  const pending=queue.map(entry=>({...entry,host:new URL(entry.target.url).hostname,source:String(entry.target.provider)}))
+  let active=0
+  const count=(table,key,n)=>table.set(key,(table.get(key)||0)+n)
+  async function lane(){
+    while(pending.length){
+      const i=pending.findIndex(t=>(hosts.get(t.host)||0)<2&&(sources.get(t.source)||0)<2)
+      if(i<0)return
+      const {target,index,host,source}=pending.splice(i,1)[0]
+      if(pause.has(host)){
+        await check(target,index,true)
+        activity.throttled=(activity.throttled||0)+1
+        continue
+      }
+      active++
+      count(hosts,host,1);count(sources,source,1)
+      activity.peak=Math.max(activity.peak||0,active)
+      activity.perHostPeak=Math.max(activity.perHostPeak||0,hosts.get(host))
+      activity.perProviderPeak=Math.max(activity.perProviderPeak||0,sources.get(source))
+      try{
+        const result=await check(target,index,false)
+        if(result?.error==='accessDenied'||result?.error==='rateLimited')pause.add(host)
+      }finally{
+        count(hosts,host,-1);count(sources,source,-1);active--
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(queue.length,lanes)},lane))
+}
+
+export async function probeBatch(targets, { parallel = 3, activity = {}, pausedHosts = new Set(), segmentHosts = {}, timeout = 14000, deadline = Infinity, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
   if (!Array.isArray(targets)) return []
   if (!targets.length) return []
   let policy
@@ -286,6 +330,15 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, deadl
   if (!queue.length) return results
   const chrome = await executable(chromePath)
   if (!chrome) { for (const { index } of queue) results[index] = fail('chromeUnavailable'); return results }
+  // Only for the matching provider and only after the playlist itself has
+  // passed the regular origin policy. Never authorize a CDN as a directory.
+  const scopes=new Map()
+  try {
+    for(const [id,hosts] of Object.entries(segmentHosts)){
+      if(!Array.isArray(hosts))throw Error('bad segment hosts')
+      scopes.set(id,createRequestPolicy([...allowedHosts,...hosts]))
+    }
+  } catch { return targets.map(() => fail('invalidAllowlist')) }
   let browser, reader
   try {
     const [{ chromium }, bundle] = await Promise.all([import('playwright-core'), readFile(require.resolve('hls.js/dist/hls.min.js'), 'utf8')])
@@ -293,25 +346,19 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, deadl
       env: { PATH: process.env.PATH ?? '', HOME: tmpdir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' },
       args: ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
         '--disable-breakpad', '--disable-crash-reporter', '--no-proxy-server'] })
-    let cursor = 0
     reader = createInspector()
-    const worker = async () => {
-      while (cursor < queue.length) {
-        const { target, index } = queue[cursor++]
-        const samples = [2, 3, 8].includes(target.samples) ? target.samples : 0
-        const base = integer(timeout, 14000, 1000, 30000)
-        const allowance = samples === 8 ? Math.max(base, 96000) : samples ? Math.max(base, 28000) : base
-        // Leave time for the validated snapshot, publication and Pages readback.
-        // A task without enough time to run is not evidence that a line failed.
-        if (Date.now() + allowance + 5000 > deadline) {
-          results[index] = fail('deferred')
-          continue
-        }
-        const result = await probeOne(browser, { url: target.url, provider: target.provider, samples }, policy, bundle, allowance)
-        results[index] = await inspectCandidate(result, samples, reader)
+    await playQueue(queue,parallel,async (target,index,paused)=>{
+      const samples=[2,3,8].includes(target.samples)?target.samples:0
+      const base=integer(timeout,14000,1000,30000)
+      const allowance=samples===8?Math.max(base,96000):samples?Math.max(base,28000):base
+      if(paused||Date.now()+allowance+5000>deadline){
+        results[index]=fail('deferred')
+        return
       }
-    }
-    await Promise.all(Array.from({ length: Math.min(queue.length, integer(parallel, 3, 1, 3)) }, worker))
+      const result=await probeOne(browser,{url:target.url,provider:target.provider,samples},scopes.get(String(target.provider))||policy,bundle,allowance)
+      results[index]=await inspectCandidate(result,samples,reader)
+      return results[index]
+    },activity,pausedHosts)
   } catch {
     for (const { index } of queue) if (results[index].error === 'invalidTarget') results[index] = fail('browserUnavailable')
   } finally {

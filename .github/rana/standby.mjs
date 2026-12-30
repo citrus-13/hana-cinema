@@ -71,7 +71,7 @@ export function trialRows(state,f,p,row,now,seen){
 
 // Test a small number of new hosts in isolation. Unverified addresses are
 // neither written to the public catalog nor mixed into the normal queue.
-export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=false}){
+export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=false,deadline=Infinity}){
  const known=new Map(state.catalog.films.map(f=>[f.id,f]))
  const first=standbyProviders.flatMap(p=>p.checks||[]).flatMap(id=>state.catalog.films.filter(f=>f.doubanId===id))
  const films=[...first,...targets.map(x=>known.get(x.film?.id))].filter(f=>f&&eligible(state,f,now))
@@ -90,12 +90,12 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   const last=health[p.line]||{}
   const metrics=stats.pilots[p.line]={requests:0,responses:0,matches:0,tests:0,adopted:0}
   if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
-  const candidates=[],cap=last.proven?(large?8:4):2
+  const candidates=[],cap=last.proven?(large?24:8):2
   const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
-  if(p.checks?.length)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
+  if(p.checks?.length&&!last.proven)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
   else if(queries.length)queries.push(...queries.splice(0,Math.abs(p.line-101)%queries.length))
-  for(const [query,match] of queries.slice(0,large?8:4)){
-   if(candidates.length>=cap)break
+  for(const [query,match] of queries.slice(0,large&&last.proven?16:large?8:4)){
+   if(candidates.length>=cap||Date.now()>deadline)break
    if(metrics.requests)await wait(850)
    metrics.requests++
    try{
@@ -107,17 +107,18 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
      const parts=trialRows(state,f,p,row,now,seen)
      metrics.matches+=parts.length
      for(const q of parts){
-      if(candidates.length===cap)break
+      if(candidates.length===cap||!last.proven&&candidates.some(t=>t.x.id===q.x.id))break
       if(seen.has(q.ep.url))continue
       candidates.push(q);seen.add(q.ep.url)
      }
     }
    }catch(error){
-    if([401,403,418,429].includes(error.httpStatus)||metrics.requests-metrics.responses>=2)break
+    if([401,403,418,429].includes(error.httpStatus)){metrics.denied=true;break}
+    if(metrics.requests-metrics.responses>=2)break
    }
   }
   batches.push(...candidates)
-  if(metrics.requests&&!metrics.responses)health[p.line]={...last,until:now+24*hour}
+  if(metrics.denied||metrics.requests&&!metrics.responses)health[p.line]={...last,until:now+24*hour}
  }
  return batches
 }
@@ -128,10 +129,20 @@ export function closePilots(state,stats,tests,adopted,now){
   const results=tests.filter(({q,r})=>q.num===p.line&&r?.error!=='deferred'&&r?.error!=='screenUnavailable')
   m.tests=results.length
   if(!m.tests)continue
+  m.errors={}
+  let denied=!!m.denied
+  for(const {r} of results){
+   if(r?.ok)continue
+   const key=['hlsError','mediaDecode','unsupportedMedia','timeout','accessDenied','rateLimited','overlay','blockedRequest'].includes(r?.error)?r.error:'other'
+   if(['accessDenied','rateLimited'].includes(key))denied=true
+   m.errors[key]=(m.errors[key]||0)+1
+  }
   m.adopted=results.filter(t=>adopted.has(t.q.ep.url)).length
   const last=state.pilotHealth?.[p.line]||{}
   const misses=m.adopted?0:Math.min((last.misses||0)+1,3)
-  state.pilotHealth[p.line]={proven:m.adopted>0,misses,until:misses?now+misses*24*hour:0}
+  const proven=m.adopted>0||!!last.proven&&misses===1&&!denied
+  const pause=denied?24:!misses?0:proven?4:24*misses
+  state.pilotHealth[p.line]={proven,misses,until:pause?now+pause*hour:0}
  }
 }
 export function mergePilots(choices,existing){

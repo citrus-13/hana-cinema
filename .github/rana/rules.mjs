@@ -12,12 +12,13 @@ export const isStandbyProvider=n=>standbyProviders.some(p=>String(p.line)===Stri
 const sourceHosts={
   ...Object.fromEntries(standbyProviders.map(p=>[p.line,p.hosts])),
   212:['mujizybf08.com'],
-  8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com','cdn.ryplay10.com','cdn.ryplay11.com','cdn4.ryplay4.com','cdn9.ryplay9.com','svip.ryplay15.com','svip.ryplay16.com'],
+  8:['bfikuncdn.com'],12:['svip.ryiplay18.com','svip.ryiplay22.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com','cdn.ryplay10.com','cdn.ryplay11.com','cdn4.ryplay4.com','cdn9.ryplay9.com','svip.ryplay15.com','svip.ryplay16.com'],
   13:['play.ly166.com:65'],15:['vod1.maowushi.com','vod2.maowushi.com','vod.guoluche.com','vod.360zyx.vip'],
   41:['b2.bdzybf22.com','b3.bdzybf22.com','vod6.bdzybf11.com'],22:['hn.bfvvs.com'],23:['hd.kuktxu.com'],27:['play.maoyanplay.top'],
   25:['play.modujx10.com','play.modujx11.com','play.modujx12.com','play.modujx13.com','play.modujx15.com','play.modujx14.com','play.modujx16.com','play.modujx17.com'],
-  10:['vod.ffzy-bofang.com'],19:['vod12.wgslsw.com','vod2.wgslsw.com']
+  10:['vod.ffzy-bofang.com']
 }
+export const segmentHosts=Object.fromEntries(standbyProviders.filter(p=>p.segments?.length).map(p=>[p.line,p.segments]))
 export const allowedHosts=[...new Set(Object.values(sourceHosts).flat().map(x=>x.split(':')[0]).concat(['mujizybf00.com','mujizybf04.com','svs.gsfc.nasa.gov','images-assets.nasa.gov','video.blender.org','upload.wikimedia.org','distribution.bbb3d.renderfarming.net','tsb2.bdzybf22.com','tsb3.bdzybf22.com','kkzycdn.com','hnts.ymuuy.com','c.baisiweiting.com','bf.modujx10.com','bf.modujx11.com','bf.modujx13.com','bf.modujx14.com','bf.modujx15.com','bf.modujx16.com','bf.modujx17.com','ts1.yhzybf.com','v4.adfg8.vip','v11.adfg8.vip','v6.adfg8.vip']))]
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 export const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
@@ -50,7 +51,7 @@ export const mediaOK=(s,p)=>{
   if(String(p)==='212'&&!editionId(s))return false
   const u=new URL(s)
   // The legacy host is only used for episodes with an exact title and part binding.
-  if(u.host==='play.modujx12.com'&&episodeBinding(s)?.provider!=='25')return false
+  if(u.host==='play.modujx12.com'&&episodeBinding(s)?.provider!=='25'&&!pairBinding(s))return false
   return s.length<800&&s===u.href&&u.protocol==='https:'&&sourceHosts[p]?.includes(u.host)&&!u.username&&!u.password&&!/[?#@\\]/.test(s)&&/^\/[a-zA-Z0-9._/-]+\.m3u8$/i.test(u.pathname)
  }catch{return false}
 }
@@ -187,9 +188,9 @@ export function attach(catalog){
 }
 export function plan(mode,now=Date.now()){
  const day=new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Paris',weekday:'short'}).format(now)
- if(!['check','discover','charts','daily','publish','bootstrap','fill'].includes(mode))throw Error('unknown mode')
- return {discover:true,fill:mode==='fill',charts:mode!=='discover',daily:['daily','bootstrap'].includes(mode),
-  weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap','fill'].includes(mode),dry:mode==='check'}
+ if(!['check','discover','charts','daily','publish','bootstrap','fill','pairs'].includes(mode))throw Error('unknown mode')
+ return {discover:true,fill:mode==='fill',...(mode==='pairs'?{pairs:true}:{}),charts:!['discover','pairs'].includes(mode),daily:['daily','bootstrap'].includes(mode),
+  weekly:mode==='bootstrap'||mode==='daily'&&day==='Mon',publish:['publish','bootstrap','fill','pairs'].includes(mode),dry:mode==='check'}
 }
 
 // Use the same episode as the player on a first visit. Later episodes cannot
@@ -209,6 +210,21 @@ const episodePins=new Map(Object.entries(review.episodePins||{}))
 // These sources also serve ordinary unreviewed releases. A checked episode is
 // pinned to its title, episode and provider without granting access to a new host.
 const boundEpisodes=new Map(Object.entries(review.boundEpisodes||{}))
+// Matches on a shared legacy domain are allowed only on these exact parts.
+// These are identity constraints, never evidence of playback or ad quality.
+const pairPins=new Map()
+for(const {id,subject,year,kind,part} of JSON.parse(readFileSync(new URL('./pair-pins.json',import.meta.url)))){
+ for(const [key,hash] of Object.entries(part)){
+  if(!/^[a-f0-9]{64}$/.test(hash)||!/^[1-9]\d{0,2}$/.test(key)||pairPins.has(hash)||boundEpisodes.has(hash))throw Error('invalid alternate identity')
+  pairPins.set(hash,{id,subject,year,kind,key})
+ }
+}
+export const pairBinding=url=>typeof url==='string'&&url.startsWith('https://play.modujx12.com/')?pairPins.get(digest(url)):undefined
+export function pairMatches(f,ep,url,provider){
+ const pin=pairBinding(url)
+ return !!pin&&String(provider)==='25'&&pin.id===f?.id&&pin.subject===f.doubanId&&
+  pin.year===f.year&&pin.kind===f.kind&&pin.key===ep?.key
+}
 export const episodeBinding=url=>typeof url==='string'?boundEpisodes.get(digest(url)):undefined
 export const editionEpisode=url=>typeof url==='string'?(episodePins.get(digest(url))??episodeBinding(url)?.key):undefined
 const blockedHashes=new Set(review.blocked), sampledHashes=new Set(review.sampled)

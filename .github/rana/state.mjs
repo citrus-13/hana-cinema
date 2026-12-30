@@ -4,7 +4,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {editionId,editionEpisode,episodeBinding,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {pairBinding,pairMatches,editionId,editionEpisode,episodeBinding,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -92,6 +92,7 @@ export function validate(state,base){
    assert(!keys.has(ep.key)&&ep.key&&ep.lines.length>0,'invalid episode');keys.add(ep.key)
    for(const l of ep.lines){
     validateKeys(l,allowedLine);guardUrl(l.url,key,l.provider,ep.key)
+    if(pairBinding(l.url))assert(pairMatches(f,ep,l.url,l.provider),'incorrect alternate episode binding')
     if('sizeBytes' in l)assert(!!reviewedFile(l.url)&&Number.isSafeInteger(l.sizeBytes)&&l.sizeBytes>0,'unverified file size')
     if(!saved.has(l.url))assert(mediaOK(l.url,l.provider)&&l.state==='ok'&&l.width>0&&l.height>0,'unverified new stream')
    }
@@ -106,7 +107,7 @@ export function validate(state,base){
 // bounded cursors and subject hints. All lines must be rediscovered and retested.
 export function searchCursors(state){
  const out={}
- const rotation=['batchSeriesAfter','foreignSpareAfter','movieSpareAfter','seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter','spareSeriesAfter','spareMovieAfter']
+ const rotation=['pairLocalAfter','pairShowAfter','pairMovieAfter','batchSeriesAfter','foreignSpareAfter','movieSpareAfter','seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter','spareSeriesAfter','spareMovieAfter']
  for(const key of ['tvBacklogAfter','filmBacklogAfter','finishAfter','qualityAfter','movieQualityAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
