@@ -27,9 +27,9 @@ test('No change of subject, series, episode, paid status, year or allowed source
   {ep:{...other.ep,title:'预告片'}}])
   assert.deepEqual(pick({...s(),queue:[{...other,...change}]}),[])
 })
-test('No extra mirror request for a successful HD episode, keep a second source for a new movie',()=>{
+test('A successful HD episode still gets a backup, just like a new movie',()=>{
  const make=q=>({...q,x:{...q.x,tv:true},row:{...q.row,kind:'剧集',area:'美国'},ep:{...q.ep,title:'第01集'}})
- assert.deepEqual(pick({...s(),queue:[make(other)]},make(first),8,good),[])
+ assert.deepEqual(pick({...s(),queue:[make(other)]},make(first),8,good),[make(other)])
  assert.deepEqual(pick(s(),first,8,good),[other])
  assert.deepEqual(alternatives(s(),[{q:first,r:good},{q:other,r:good}],now,8),[])
 })

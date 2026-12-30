@@ -45,7 +45,20 @@ test('Lite retains all episodes of a reviewed season in order and never substitu
   if(!eps.every(ep=>ep.lines.some(l=>l.state==='ok'&&editionEpisode(l.url)===ep.key)))continue
   const embedded=snapshot.standby[f.id]
   assert.deepEqual(embedded.map(e=>e.key),eps.map(e=>e.key))
-  assert(embedded.every(e=>e.lines.length===1&&editionEpisode(e.lines[0].url)===e.key))
+  assert(embedded.every(e=>e.lines.length>=1&&e.lines.length<=3&&editionEpisode(e.lines[0].url)===e.key))
+  const {distinctOrigin,readyRoutes}=await import('./coverage.mjs')
+  const {onHold,flagged}=await import('./rules.mjs')
+  for(const [i,e] of embedded.entries()){
+   const [primary,backup]=e.lines
+   if(onHold(primary.url)||flagged(f,primary)){
+    assert.deepEqual(e.lines.slice(1),readyRoutes(eps[i],f))
+    continue
+   }
+   assert(e.lines.length<=2)
+   const expected=eps[i].lines.find(l=>l.state==='ok'&&!onHold(l.url)&&!flagged(f,l)&&distinctOrigin(primary,l))
+   assert.equal(backup?.url,expected?.url)
+   if(backup)assert(eps[i].lines.some(l=>l.url===backup.url&&l.provider===backup.provider))
+  }
  }
 })
 test('A bound episode from a regular provider cannot change episode, title or provider',async()=>{

@@ -1,5 +1,5 @@
 import {seriesWindow,dramaOrder} from './series-priority.mjs'
-import {episodeEligible,onHold,premiereDate,digest} from './rules.mjs'
+import {episodeEligible,onHold,flagged,premiereDate,digest} from './rules.mjs'
 import {excluded} from './selection.mjs'
 
 const paid=/(?:付费|收费|付費|收費|付钱|购买|会员专享|会员版|会员抢先|會員|付费点播|点映|超前点播|试看|試看|VIP|VVIP|SVIP|paywall|premium)/i
@@ -129,6 +129,57 @@ export function orderParts(film,eps,now){
    :compareParts(a,b))
 }
 
+// Counts are per movie or per episode. Providers alone do not prove independence.
+export function distinctOrigin(a,b){
+ if(!a?.url||!b?.url||a.url===b.url)return false
+ if(a.provider==null||b.provider==null||String(a.provider)===String(b.provider))return false
+ try{return new URL(a.url).hostname!==new URL(b.url).hostname}
+ catch{return false}
+}
+export function readyRoutes(ep,film){
+ const live=(ep?.lines||[]).filter(l=>l.state==='ok'&&!onHold(l.url)&&(!film||!flagged(film,l)))
+ if(!live.length)return []
+ const main=live[0],backup=live.find(l=>distinctOrigin(main,l))
+ return backup?[main,backup]:[main]
+}
+export function routeStats(state){
+ const totals={none:0,single:0,dual:0,fullyCovered:0,titles:0}
+ for(const f of state.catalog.films){
+  const eps=state.items[f.id]||[]
+  let all=!!eps.length
+  for(const ep of eps){
+   const count=readyRoutes(ep,f).length
+   totals[['none','single','dual'][count]]++
+   if(count<2)all=false
+  }
+  totals.titles++
+  if(all)totals.fullyCovered++
+ }
+ return totals
+}
+
+// The budget is per title. Keep independent cursors so that movies, non-TV
+// releases and foreign dramas all make progress, including older seasons.
+export function backupWindow(state,byId,now,large){
+ const byFilm=new Map(state.catalog.films.map(f=>[f.id,f]))
+ const pools=[[],[]]
+ for(const x of byId.values()){
+  const episodes=x.film&&state.items[x.film.id]
+  if(!episodes||!x.year||excluded(x)||paidRelease(x))continue
+  const film=byFilm.get(x.film.id)
+  if(!film||film.credit||film.kind==='体育'||excluded(film)||paidRelease(film))continue
+  if(!episodes.some(ep=>mainPart(film,ep,now)&&readyRoutes(ep,film).length===1))continue
+  pools[Number(!!x.tv)].push({film,x})
+ }
+ return pools.flatMap((entries,i)=>{
+  entries.sort((a,b)=>a.film.id.localeCompare(b.film.id))
+  const {selected,positions}=seriesWindow(state,i?'spareSeriesAfter':'spareMovieAfter',
+    entries,(large?[5,9]:[3,5])[i],r=>r.film,r=>r.film.id)
+  Object.assign(state,positions)
+  return selected.map(r=>r.x)
+ })
+}
+
 // A warmed draft can contain yesterday's gaps. Reclassify every candidate
 // from the current episode lines before both trimming and probing the draft.
 export function coverageIndex(state){
@@ -144,8 +195,9 @@ export function coverageIndex(state){
   const episodes=film&&state.items[film.id]
   const part=episodes?.find(e=>e.key===q.ep.key)||(!q.x.tv&&episodes?.length===1?episodes[0]:null)
   if(!part&&film?.kind==='剧集'&&episodes&&overlapsPair(episodes,q.ep))return {tier:2,featured:false,overlap:true}
-  const count=state.catalog.cinema?.retry?.[film?.id]?0:part?.lines.filter(l=>l.state==='ok'&&!onHold(l.url)).length||0
-  return {tier:Math.min(count,2),featured:!q.x.tv&&featured.has(q.x.id)}
+  const ready=state.catalog.cinema?.retry?.[film?.id]?[]:readyRoutes(part,film)
+  const replacement=ready.length===1&&q.num!=null&&!distinctOrigin(ready[0],{url:q.ep.url,provider:q.num})
+  return {tier:replacement?2:ready.length,featured:!q.x.tv&&featured.has(q.x.id)}
  }
 }
 export function pick(queue,limit,state){
@@ -160,8 +212,12 @@ export function pick(queue,limit,state){
   original.set(candidate,q)
   pools[tier].push(candidate)
  }
- const picked=[]
- for(const pool of pools){
+ // A full queue of new releases used to starve single-route episodes forever.
+ // Reserve only slots that can actually be filled. Small checks stay gap-first.
+ const quota=limit>=12?Math.floor(limit/3):0
+ const reserved=roundRobin(pools[1],quota)
+ const picked=roundRobin(pools[0],limit-reserved.length).map(q=>original.get(q))
+ for(const pool of pools.slice(1)){
   if(picked.length>=limit)break
   picked.push(...roundRobin(pool,limit-picked.length).map(q=>original.get(q)))
  }

@@ -97,7 +97,7 @@ test('a manual release preserves rotation without importing draft results or URL
 })
 test('unfilled films and episodes precede backups, which precede upgrades even with a warm queue',()=>{
  const s=state()
- const entry=(id,count)=>{const ep={...part('1'),lines:Array.from({length:count},(_,i)=>({state:'ok',url:'example'+i,width:640,height:360,adSignals:3}))}
+ const entry=(id,count)=>{const ep={...part('1'),lines:Array.from({length:count},(_,i)=>({state:'ok',provider:String(i+1),url:'https://host'+i+'.example/index.m3u8',width:640,height:360,adSignals:3}))}
   s.catalog.films.push({id,doubanId:id,verified:1});s.items[id]=[ep]}
  entry('a',2);entry('b',1)
  const q=(id,key,tv=false)=>({x:{id,tv},ep:part(key),group:'general'})

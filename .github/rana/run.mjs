@@ -1,6 +1,6 @@
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
-import {coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
+import {routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
@@ -46,6 +46,7 @@ export function regular(state,job,now){
    if(!episodeEligible(film,ep)||paidRelease(film)||paidRelease(ep))continue
    if(film.kind==='综艺'&&!mainPart(film,ep,now))continue
    const gap=(hot||film.kind==='剧集')&&!ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))
+   const ready=readyRoutes(ep,film)
    let candidate
    for(const l of ep.lines){
     if(!trustedProviders.has(l.provider)||!mediaOK(l.url,l.provider))continue
@@ -59,14 +60,15 @@ export function regular(state,job,now){
      const list=first?primary:extras
      first=false
      list.push({film,ep,l,age})
-    }else if((film.verified||gap)&&(l.state==='unknown'||gap&&l.state==='bad'&&age>=7*day)&&age>=day){
+    }else if((film.verified||gap)&&(l.state==='unknown'||l.state==='bad'&&age>=7*day&&(gap||ready.length===1&&distinctOrigin(ready[0],l)))&&age>=day){
      if(gap){
       if(!candidate||age>candidate.age)candidate={film,ep,l,age}
       continue
      }
      // Test at most one alternate per title. Prefer the actual start episode.
-     const score=(ep===opening?2:0)+(!quietHD(film,ep.lines[0])?4:0)+(['22','23','41'].includes(l.provider)?1:0)
-     if(!alternative||score>alternative.score||score===alternative.score&&age>alternative.age)alternative={film,ep,l,age,score}
+     const spare=ready.length===1&&distinctOrigin(ready[0],l)
+     const score=(spare?10:0)+(ep===opening?2:0)+(!quietHD(film,ep.lines[0])?4:0)+(['22','23','41'].includes(l.provider)?1:0)
+     if(!alternative||score>alternative.score||score===alternative.score&&age>alternative.age)alternative={film,ep,l,age,score,...(spare?{backup:true,samples:film.kind==="电影"?3:2}:{})}
     }else if(!film.verified&&age>=day&&(!fallback||age>fallback.age)){
      fallback={film,ep,l,age}
     }
@@ -111,14 +113,26 @@ export function regular(state,job,now){
  }
  const recheck=primary.filter(t=>state.catalog.cinema?.retry?.[t.film.id]&&t.age>=2*3600000).slice(0,8)
  for(const t of recheck)primary.splice(primary.indexOf(t),1)
- if(job.fill)return [...recheck,...pending,...retries.slice(0,Math.max(0,40-pending.length))]
+ if(job.fill){
+  const standby=untested.filter(t=>t.backup).slice(0,12)
+  return [...recheck,...pending,...standby,...retries.slice(0,Math.max(0,40-pending.length-standby.length))]
+ }
  return [...priority,...recheck,...pick(primary,Math.ceil(primary.length/7)),...pending,...pick(extras,Math.min(85-pending.length,Math.ceil(extras.length/7))),...retries.slice(0,15),...untested.slice(0,12)]
 }
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
  const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
  const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
- for(const {film,ep,l,r} of tests){
+ for(const {film,ep,l,r,backup,samples} of tests){
+  if(backup){
+   const main=readyRoutes(ep,film)[0]
+   const prior=main&&state.timings[digest(main.url)]
+   if(!main||!distinctOrigin(main,l)||r?.overlay!==false||r?.frameChecks!==samples||
+     !checkPlayback(r,film.kind,prior)||coveredParts(ep).length>1&&r.duration<3600){
+    if(l.state!=='ok')l.checkedAt=now
+    continue
+   }
+  }
   const k=digest(l.url)
   const pin=reviewedFile(l.url)
   const fixed=pin?.id===film.id&&pin.provider===l.provider?pin.seconds:0
@@ -253,12 +267,13 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
  const targets=[
-  ...review.map(t=>({url:t.l.url,provider:t.l.provider,priority:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
+  ...review.map(t=>({url:t.l.url,provider:t.l.provider,...(t.samples?{samples:t.samples}:{}),priority:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
   ...pending.map(q=>{
    const {tier,featured}=classify(q)
    return {...newTarget(q),priority:tier===0&&featured?-1:tier}
   }),
  ]
+ stats.backupTests=review.filter(t=>t.backup).length+pending.filter(q=>classify(q).tier===1).length
  stats.firstSourceTests=targets.filter(t=>t.priority<=0).length
  stats.featureTests=targets.filter(t=>t.priority===-1).length
  const schedule=targets.map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
@@ -269,7 +284,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  for(const [j,t] of schedule.entries())results[t.i]=reports[j]
 
  const firstPass=pending.map((q,i)=>({q,r:results[review.length+i]}))
- const spares=alternatives(state,firstPass,now,job.dry?0:job.daily||job.fill?14:8)
+ const spares=alternatives(state,firstPass,now,job.dry?0:job.daily||job.fill?20:12)
  stats.alternativeTests=spares.length
  if(spares.length){
   const next=spares.map(newTarget)
@@ -312,6 +327,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.verified=state.catalog.films.filter(f=>f.verified).length
  validate(state,base)
  if(!job.dry)persist(root,cache,base,state,publish)
+ stats.routes=routeStats(state)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY&&stats.sources){
   const lines=Object.entries(stats.sources).map(([id,r])=>

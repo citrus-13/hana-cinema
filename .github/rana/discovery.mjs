@@ -3,7 +3,7 @@ import {secureJSON} from './charts.mjs'
 import {backlog,missingRow,rememberCount,movieEdition} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
-import {overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
+import {readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
@@ -139,6 +139,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  if(!plan.dry)Object.assign(state,airingWindow.positions)
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
  const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
+ const backups=plan.dry?[]:backupWindow(state,idx.byId,now,plan.daily||plan.fill)
+ stats.backupSearches=backups.length
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const withinTotal=(x,ep)=>{
   const total=state.episodeTotals?.[x.id]||x.total
@@ -213,6 +215,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     if(newPart(e))return 3
     if(!film)return 0
     const saved=existing.find(part=>part.key===e.key)
+    if(readyRoutes(saved,film).length===1)return 2
     if(quietHD(film,saved?.lines[0]))return 0
     return e.key===first?.key?2:1
   }
@@ -250,7 +253,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   for(const query of focus?.keywords||[])jobs.push({mode:'search',query,comedy:true})
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
-  for(const x of desired)jobs.push({mode:'search',query:queryFor(x),target:x})
+  for(const x of distinct([...backups,...desired]))jobs.push({mode:'search',query:queryFor(x),target:x})
   for(const [query,watch] of extras)jobs.push({mode:'search',query,watch})
   const requests=groupRequests(jobs)
   stats.queriesSaved+=jobs.length-requests.length

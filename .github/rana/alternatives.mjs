@@ -1,7 +1,7 @@
 import {checkPlayback,mediaOK,onHold,flagged,digest} from './rules.mjs'
 import {compareLines} from './quality.mjs'
 import {expectedRuntime,watchedMovie} from './backlog.mjs'
-import {coverageIndex,mainPart,paidRelease} from './coverage.mjs'
+import {coverageIndex,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {overseas} from './series-priority.mjs'
 
@@ -34,8 +34,9 @@ export function alternatives(state,tested,now,limit){
  const visited=new Set(tested.map(t=>t.q.ep.url))
  const targets=new Map()
  for(const t of tested){
-  const k=part(t.q),entry=targets.get(k)||{q:t.q,providers:new Set(),passed:0,hd:false}
+  const k=part(t.q),entry=targets.get(k)||{q:t.q,providers:new Set(),sources:[],passed:0,hd:false}
   entry.providers.add(String(t.q.num))
+  entry.sources.push({provider:t.q.num,url:t.q.ep.url})
   if(candidatePassed(t)){entry.passed++;entry.hd||=adFreeHD(t.r)}
   targets.set(k,entry)
  }
@@ -48,7 +49,7 @@ export function alternatives(state,tested,now,limit){
      !mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||flagged(q.x,q.ep)||excluded(q.x)||excluded(q.row)||
      paidRelease(q.row)||!mainPart(q.row,q.ep,now)||(state.failedParts?.[digest(q.ep.url)]||0)>now-86400000)continue
   const {tier,featured,overlap}=classify(q)
-  if(overlap||tier>=2||target.passed+tier>=2||target.hd&&(q.x.tv||tier!==0))continue
+  if(overlap||tier>=2||target.passed+tier>=2||!target.sources.every(s=>distinctOrigin(s,{provider:q.num,url:q.ep.url})))continue
   const urgent=tier===0&&!target.passed
   const weight=(urgent?100:target.hd?0:30)+(featured?12:overseas(q.row)?8:0)+(tier===0?5:0)
   choices.push({q,k,weight})

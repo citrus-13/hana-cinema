@@ -4,7 +4,7 @@ import {resolve,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {readBase,validate} from './state.mjs'
 import {watchedMovie} from './backlog.mjs'
-import {coveredParts} from './coverage.mjs'
+import {coveredParts,distinctOrigin,readyRoutes} from './coverage.mjs'
 import {flagged,onHold,editionEpisode,reviewedFallback} from './rules.mjs'
 import assert from 'node:assert/strict'
 
@@ -20,7 +20,13 @@ export function compact({catalog,items}){
   if(!season&&!uhd&&f.episodeCount!==1)continue
   const eps=items[f.id].map(e=>{
    const live=e.lines.filter(l=>l.state==='ok'&&!flagged(f,l)&&!onHold(l.url))
-   if(season&&!uhd)return {...e,lines:[fallback(e)]}
+   if(season&&!uhd){
+    const pinned=fallback(e)
+    const extra=onHold(pinned.url)||flagged(f,pinned)
+     ?readyRoutes(e,f)
+     :live.filter(l=>distinctOrigin(pinned,l)).slice(0,1)
+    return {...e,lines:[pinned,...extra]}
+   }
    if(!live.length&&f.episodeCount===1&&watchedMovie(f.doubanId)){
     const backup=e.lines.find(l=>reviewedFallback(f,e,l))
     if(backup)return {...e,lines:[backup]}
