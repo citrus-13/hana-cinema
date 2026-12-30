@@ -879,3 +879,24 @@ test('A translated subtitle changes only the search term of its own edition',asy
   assert.equal(lookupTerm({...t,...change}),change.title||t.title)
  }
 })
+
+test('Charts and ordinary discovery persist unused cached backups without a dedicated search',async()=>{
+ const state=initial(1,6)
+ const {pool}=await run(state)
+ const stats={mode:'charts',sharedQueue:{available:pool.length,selected:1}}
+ const q=pool[0]
+ rememberPairs(state,pool,[{q,r:good}],new Set([q.ep.url]),stats)
+ assert.equal(stats.pairSearch,undefined)
+ assert.equal(stats.sharedQueue.retained,state.pairQueue.length)
+ assert(stats.sharedQueue.retained>0&&stats.sharedQueue.retained<pool.length)
+ assert(!state.pairQueue.some(t=>t.x.id===q.x.id&&t.ep.key===q.ep.key))
+ assert.equal(stats.pairResults[q.num].saved,1)
+ const rest=state.pairQueue
+ const next={mode:'discover',sharedQueue:{available:rest.length,selected:0}}
+ rememberPairs(state,rest,[],new Set(),next)
+ assert.equal(next.sharedQueue.retained,rest.length)
+ const dedicated={mode:'pairs',pairSearch:{unique:4}}
+ rememberPairs(state,rest,[],new Set(),dedicated)
+ assert.deepEqual(dedicated.pairSearch,{unique:4,retained:rest.length})
+ assert.equal(dedicated.sharedQueue,undefined)
+})

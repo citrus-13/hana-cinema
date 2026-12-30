@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import test from 'node:test'
+import {buildShows,shows,showTiming} from './show-editions.mjs'
+import {acceptable,digest,differentCut,mediaOK,segmentHosts,allowedHosts} from './rules.mjs'
+import {planPairChecks,referenceChecks,needsReference} from './pairing.mjs'
+import {newTarget} from './run.mjs'
+import {createRequestPolicy} from './browser.mjs'
+
+const now=Date.parse('2026-12-30T12:00:00Z')
+const cards=JSON.parse(readFileSync(new URL('./show-editions.json',import.meta.url)))
+const old='https://hd.kuktxu.com/old/1/index.m3u8'
+const actors='演员甲,演员乙,演员丙'
+const episode=i=>({key:String(i),title:'第'+i+'集',url:'https://bfikuncdn.com/new/'+i+'/index.m3u8'})
+function fixture(){
+ const f={id:'a'.repeat(20),doubanId:'12399571',area:'日本',title:'测试标题',kind:'剧集',year:'2004',episodeCount:2,actors}
+ const row={title:'测试标题日版',externalId:'8766',subjectId:f.doubanId,kind:'动漫',area:f.area,year:f.year,actors,
+  episodes:[episode(1),episode(2),episode(3)]}
+ const c={subject:f.doubanId,title:f.title,area:f.area,year:f.year,size:3,category:row.kind,display:row.title,cast:3,
+  entries:[{num:8,source:row.externalId,identifier:row.subjectId,parts:row.episodes.map(e=>digest(JSON.stringify([
+   8,row.externalId,row.title,row.kind,row.year,row.area,row.subjectId,e.key,e.title,e.url])))}]}
+ const original={key:'1',title:'第1集',lines:[{state:'ok',provider:'23',url:old}]}
+ return {f,c,row,original}
+}
+test('A matching catalog requires every reviewed key in order and the full edition',()=>{
+ const {f,c,row,original}=fixture()
+ const set=buildShows([c]),ep=row.episodes[0]
+ assert(set.whole(f,8,row,now))
+ assert(set.agrees(f,original,8,row,ep))
+ for(const episodes of [[ep],[ep,ep,episode(3)],row.episodes.slice().reverse(),[ep,episode(2),episode(4)]]){
+  assert(!set.whole(f,8,{...row,episodes},now))
+ }
+ assert(set.whole(f,8,{...row,episodes:[ep]},now,true))
+ assert(!set.whole(f,8,{...row,episodes:[{...ep,url:episode(2).url}]},now,true))
+ assert(!set.agrees(f,undefined,8,row,ep))
+ assert(!set.agrees(f,original,8,row,episode(3)))
+ assert(!set.agrees(f,original,8,row,{...ep,title:'第1集 预告'}))
+ assert(!set.agrees(f,original,8,row,{...ep,url:ep.url.replace('new','other')}))
+})
+test('Credits, subject, territory, source, year, exact heading and existing route remain mandatory',()=>{
+ const {f,c,row,original}=fixture()
+ const set=buildShows([c]),ep=row.episodes[0]
+ const matches=(a,b)=>set.agrees(a,original,8,b,ep)
+ for(const x of [{area:'韩国'},{title:'同名'},{kind:'电影'},{year:'2005'},{actors:'演员甲,演员乙'}]){
+  assert(!matches({...f,...x},row))
+  assert(!matches(f,{...row,...x}))
+ }
+ assert(!matches({...f,doubanId:''},row))
+ assert(!matches(f,{...row,subjectId:''}))
+ assert(!matches(f,{...row,externalId:'456'}))
+ assert(!set.agrees(f,original,15,row,ep))
+ assert(!set.agrees(f,{...original,lines:[{...original.lines[0],provider:'8'}]},8,row,ep))
+ assert(!set.agrees(f,{...original,lines:[...original.lines,{state:'ok',provider:'22',url:'https://hn.bfvvs.com/x/index.m3u8'}]},8,row,ep))
+})
+test('The longer MBC recut stays out even if one of its listings lacks the episode count',()=>{
+ for(const [num,externalId] of [[22,'41864'],[23,'13362'],[251,'105059'],[12,'6218']]){
+  assert(differentCut({externalId},num))
+  assert(!acceptable({...fixture().row,externalId},num))
+ }
+ assert(differentCut({subjectId:'2360882',episodes:Array(170)},15))
+ assert(!differentCut({subjectId:'2360882',episodes:Array(167)},15))
+ assert(!differentCut({externalId:'119595'},22))
+ assert(!differentCut({externalId:'88269'},23))
+ assert(!differentCut({externalId:'88269'},22))
+})
+test('Review data is bound to the exact presentation and contains no stream addresses',()=>{
+ assert(!JSON.stringify(cards).includes('://'))
+ assert(shows.reviewed('2360882'))
+ assert(shows.reviewed('1779625'))
+ assert.equal(shows.find(22,{externalId:'119595'}).c.size,167)
+ assert.equal(shows.find(15,{externalId:'67154'}).c.size,49)
+ const {c}=fixture()
+ for(const edits of [{subject:''},{size:4},{cast:1},{year:'200x'},{category:'电影'}])assert.throws(()=>buildShows([{...c,...edits}]))
+ for(const edits of [{identifier:''},{parts:['bad']},{num:19},{source:'not numeric'}]){
+  assert.throws(()=>buildShows([{...c,entries:[{...c.entries[0],...edits}]}]))
+ }
+ assert.throws(()=>buildShows([c,c]))
+})
+test('A reviewed season requires a primary duration and three successful frame checks',()=>{
+ const {f,row,original}=fixture(),q={x:{id:f.doubanId,film:{id:f.id},tv:true},showEdition:true,ep:episode(1),num:8,row,group:'pair'}
+ const r={ok:true,duration:1900,overlay:false,frameChecks:3}
+ const s={items:{[f.id]:[original]},catalog:{films:[f]},timings:{}}
+ assert(needsReference(q))
+ assert.equal(newTarget({...q,ep:episode(2)}).samples,3)
+ assert.equal(referenceChecks(s,[q,q])[0].minimum,900)
+ assert.equal(referenceChecks(s,[q,q]).length,1)
+ assert(!showTiming(q,r))
+ for(const x of [{overlay:true},{frameChecks:2},{ok:false},{duration:1899},{duration:2101},{duration:Infinity}])assert(!showTiming(q,{...r,...x},2000))
+ assert(showTiming(q,r,2000))
+ assert(!showTiming({x:q.x},r,2000))
+ assert(!showTiming({...q,x:{id:'2360882'}},{...r,duration:2700},2700))
+ s.timings[digest(old)]=2000
+ assert.equal(referenceChecks(s,[q]).length,0)
+})
+test('Reviewed overflow stays in the catalog cache without consuming unpaired probes',()=>{
+ const pool=[]
+ for(let i=1;i<=180;i++)pool.push({x:{id:'2360882',tv:true},num:22,showEdition:true,ep:episode(i),score:2})
+ for(let i=1;i<=450;i++)pool.push({x:{id:'other',tv:true},num:8,ep:{...episode(i),url:'other'+i},score:1})
+ const pilot=[{...pool[0],num:251}]
+ const {pending,available}=planPairChecks(pool,pilot)
+ assert.equal(pending.length,410)
+ assert.equal(pending.filter(q=>q.showEdition).length,64)
+ assert(!pending.includes(pool[0]))
+ assert.equal(pool.length,630)
+ assert.equal(available.filter(q=>q.showEdition).length,65)
+ assert(!available.includes(pool[90]))
+})
+test('Only the approved directory may access the reviewed segment host',()=>{
+ const h='xgplay4.dibgrt.com',url='https://'+h+'/sample.ts'
+ assert(segmentHosts[251].includes(h))
+ assert(!createRequestPolicy(allowedHosts).allows(url))
+ assert(createRequestPolicy([...allowedHosts,...segmentHosts[251]]).allows(url))
+ assert(!mediaOK('https://'+h+'/index.m3u8',251))
+})
+
+test('A recut ending can be retired only after two matching, separately inspected original episodes',async()=>{
+ const {sameEnding}=await import('./numbering.mjs')
+ const old={ok:true,duration:2735,width:1920,height:1080,adSignals:0,ms:122}
+ const good={...old,duration:1750,overlay:false,frameChecks:3}
+ assert(sameEnding(old,[good,{...good,duration:1751}]))
+ assert(!sameEnding({...old,duration:1751},[good,good]))
+ assert(!sameEnding({...old,ok:false},[good,good]))
+ assert(!sameEnding(old,[good]))
+ for(const delta of [{ok:false},{duration:2735},{duration:1747},{width:480},{overlay:true},{frameChecks:2},{frameChecks:undefined}]){
+  assert(!sameEnding(old,[{...good,...delta},good]))
+  assert(!sameEnding(old,[good,{...good,...delta}]))
+ }
+})

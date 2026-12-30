@@ -111,7 +111,16 @@ function reviewedAlias(row,num){
   ['凯文·史派西','罗宾·怀特'].every(name=>row.actors?.includes(name))&&
   row.episodes?.length===13&&row.episodes.every((e,i)=>e.key===String(i+1))
 }
+// The 170-part recut diverges by over 15 minutes in mid-season.
+// Never combine its numbering with the original 167-part MBC series.
+// https://content.mbc.co.kr/program/drama/2604769_64285.html
+const longerCuts=new Set(['22-41864','23-13362','251-105059','12-6218'])
+export function differentCut(row,num){
+ return longerCuts.has(num+'-'+row?.externalId)||
+  (row?.subjectId==='2360882'||row?.year==='2006'&&norm(row.title)==='搞笑一家人')&&row.episodes?.length>167
+}
 export function acceptable(row,num){
+ if(differentCut(row,num))return false
  if(rejectedEditions.has(num+'-'+row?.externalId))return false
  if(!row||!['电影','动漫','剧集','综艺','纪录片'].includes(row.kind)||!row.title||row.title.length>90||!norm(row.title)||!/^((19|20)\d{2})$/.test(row.year))return false
  if(exclude.test([row.title,row.genres,reviewedAlias(row,num)?'':row.alias].join(' '))||!row.episodes?.length||row.episodes.length>400)return false

@@ -1,7 +1,9 @@
+import {correctNumbering} from './numbering.mjs'
+import {shows} from './show-editions.mjs'
 import {partnerChecks,settlePartners,transportChecks} from './partner.mjs'
 import {confirmedTrack} from './audio-editions.mjs'
 import {checkOpenAlternates} from './open-alternates.mjs'
-import {yearCandidate,reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
+import {yearCandidate,reachTotals,admitPair,discoverPairs,planPairChecks,pairTotals,rememberPairs,rescuePairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
 import {additionalChecks,saveBatch} from './accelerate.mjs'
 import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
@@ -11,7 +13,7 @@ import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {pairBinding,segmentHosts,reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,allProviders,isStandbyProvider,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {differentCut,pairBinding,segmentHosts,reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,allProviders,isStandbyProvider,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {watchedMovie} from './backlog.mjs'
@@ -260,7 +262,7 @@ export function resultNew(state,tests,metrics,now){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
-  if(paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
+  if(differentCut(row,num)||paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   const track=state.catalog.cinema?.tracks?.[x.id]
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
   if(r?.overlay===true||!durationMatches(q,r?.duration))continue
@@ -271,13 +273,17 @@ export function resultNew(state,tests,metrics,now){
    f=byFilm.get(x.localId)
    if(!f||f.doubanId||x.id!=='local-'+f.id||f.title!==x.title||f.year!==x.year||!episodeEligible(f,ep))continue
   }
-  if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
+  if(q.showEdition||shows.find(num,row)){
+   if(!f||!q.showEdition||!x.tv||!['pair','standby'].includes(q.group)||
+      (q.group==='standby')!==isStandbyProvider(num)||!shows.find(num,row))continue
+  }
+  if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'&&!q.showEdition||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
-  const reference=entry&&(q.group==='pair'||row.audioEdition)&&readyRoutes(entry,f)[0]
+  const reference=entry&&(q.group==='pair'||row.audioEdition||q.showEdition)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now))continue
-  if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
+  if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r,reference&&state.timings[digest(reference.url)])))continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=reference&&state.timings[digest(reference.url)]||entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
@@ -358,7 +364,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.need==='unconfirmed'||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.need==='unconfirmed'||q.showEdition||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -400,7 +406,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const found=await (deps.discover||(job.pairs?discoverPairs:discover))(state,job,stats,now)
  if(!job.dry&&!job.pairs&&stats.feeds)state.lastDiscoveryAt=now
  const pilot=job.pairs?found.pilot:found
- const pending=job.pairs?selectPairs(found.pool,410,pilot):takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
+ const pairPlan=job.pairs?planPairChecks(found.pool,pilot):null
+ const pending=job.pairs?pairPlan.pending:takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
  const review=job.pairs?additionalChecks(state,[],[...pending,...pilot],now,144).reviews:regular(state,job,now)
  const follow=job.dry||job.pairs?[]:continuations(state,pending,job.fill?24:12,now)
  stats.continuationTests=follow.length
@@ -411,10 +418,13 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.standbyEpisodeTests=standby.length
  pending.push(...standby)
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
- if(job.pairs)review.push(...referenceChecks(state,pending))
- else if(!job.dry&&pending.some(q=>q.row.audioEdition)){
+ if(job.pairs){
+  const editions=pending.filter(q=>q.showEdition)
+  review.push(...referenceChecks(state,[...editions,...pending.filter(q=>!q.showEdition)],16+editions.length))
+ }
+ else if(!job.dry&&pending.some(q=>q.row.audioEdition||q.showEdition)){
   const present=new Set(review.map(t=>t.l.url))
-  review.push(...referenceChecks(state,pending.filter(q=>q.row.audioEdition)).filter(t=>!present.has(t.l.url)))
+  review.push(...referenceChecks(state,pending.filter(q=>q.row.audioEdition||q.showEdition)).filter(t=>!present.has(t.l.url)))
  }
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
@@ -435,6 +445,10 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const pause=mediaPauses(state,now)
  const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
  if(job.pairs)stats.openReleases=await checkOpenAlternates(state,now,run,options)
+ if(job.pairs&&!job.dry&&found.correction){
+  stats.numbering=await correctNumbering(state,found.correction,now,run,options)
+  stats.newLines+=stats.numbering.corrected*2
+ }
  const replay=job.pairs&&!job.dry?transportChecks(state,now,schedule.map(t=>t.url),pause.pausedHosts):[]
  if(replay.length){
   const checks=await run(replay.map(t=>({url:t.l.url,provider:t.l.provider})),options)
@@ -458,7 +472,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.controlPassed=controlReports.filter(r=>r.ok).length
  stats.controlErrors=playbackFailures(controlReports)
  const firstPass=pending.map((q,i)=>({q,r:results[review.length+i]}))
- const spares=job.pairs?rescuePairs(found.pool,firstPass,Date.now()+35000<deadline?76:0):alternatives(state,firstPass.filter(t=>t.r?.error!=='deferred'),now,job.dry||Date.now()>=deadline?0:job.daily||job.fill?20:12)
+ const spares=job.pairs?rescuePairs(pairPlan.available,firstPass,Date.now()+35000<deadline?76:0):alternatives(state,firstPass.filter(t=>t.r?.error!=='deferred'),now,job.dry||Date.now()>=deadline?0:job.daily||job.fill?20:12)
  stats.alternativeTests=spares.length
  if(spares.length){
   const next=spares.map(newTarget)
@@ -473,7 +487,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
  const leftAt=Date.now()
  const batch=job.pairs?{
-  reviews:[],candidates:remainingPairs(found.pool,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt,true)
+  reviews:[],candidates:remainingPairs(pairPlan.available,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt,true)
  }:job.accelerate&&leftAt+35000<deadline&&stats.feeds?
   additionalChecks(state,review,pending,now,job.fill?240:job.daily?184:140):{reviews:[],candidates:[]}
  // The scheduled general refresh can also test unclaimed queued
@@ -542,6 +556,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const adopted=resultNew(state,eligible,stats,now)
  const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
  if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}
+ const editionTests=tested.filter(t=>t.q.showEdition)
+ if(editionTests.length)stats.showEditions={tested:editionTests.length,added:editionTests.filter(t=>adopted.has(t.q.ep.url)).length}
  const reviewedLocals=tested.filter(t=>t.q.localEdition)
  if(reviewedLocals.length)stats.localEditions={tested:reviewedLocals.length,added:reviewedLocals.filter(t=>adopted.has(t.q.ep.url)).length}
  const years=tested.filter(t=>yearCandidate(t.q))

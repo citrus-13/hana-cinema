@@ -1,3 +1,4 @@
+import {shows as editions,showTiming} from './show-editions.mjs'
 import {localEditions} from './local-editions.mjs'
 import {movieTrack,audioIdentity,complementarySubjects} from './audio-editions.mjs'
 import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm,episodeEligible} from './rules.mjs'
@@ -59,11 +60,14 @@ export const lookupTerm=x=>{
  const base=identifySeason(x.title)?.name||x.title.replace(/\s+(?:完结篇|完結篇)$/u,'')
  return norm(base).length>=2?base:x.title
 }
-export function screenedStandby(f,ep,q,report){
+export function screenedStandby(f,ep,q,report,prior){
  if(!isStandbyProvider(q.num))return true
  if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
-    q.row.kind!==f.kind||q.row.year!==f.year||!fits(q.row,target(f),f.kind==='剧集')||
-    q.ep.key!==ep.key||!mediaOK(q.ep.url,q.num))return false
+    q.row.year!==f.year||q.ep.key!==ep.key||!mediaOK(q.ep.url,q.num))return false
+ if(q.showEdition||editions.find(q.num,q.row)){
+  if(q.group!=='standby'||q.showEdition!==true||!editions.agrees(f,ep,q.num,q.row,q.ep)||
+     report!==undefined&&!showTiming(q,report,prior))return false
+ }else if(q.row.kind!==f.kind||!fits(q.row,target(f),f.kind==='剧集'))return false
  const ready=readyRoutes(ep,f)
  if(ready.length!==1||!distinctOrigin(ready[0],{provider:q.num,url:q.ep.url})||
   new URL(ready[0].url).pathname===new URL(q.ep.url).pathname)return false
@@ -78,8 +82,11 @@ export function trialRows(state,f,p,row,now,seen){
   if(!row)return []
  }
  if(!f||!eligible(state,f,now)||row.subjectId!==f.doubanId||row.year!==f.year||
-    row.kind!==f.kind||excluded(row)||paidRelease(row)||!acceptable(row,p.line)||
-    !fits(row,target(f),f.kind==='剧集'))return []
+    excluded(row)||paidRelease(row)||!acceptable(row,p.line))return []
+ const edition=editions.find(p.line,row)
+ if(edition){
+  if(!editions.whole(f,p.line,row,now))return []
+ }else if(row.kind!==f.kind||!fits(row,target(f),f.kind==='剧集'))return []
  const episodes=state.items[f.id]
  const found=[]
  for(const ep of row.episodes){
@@ -88,7 +95,7 @@ export function trialRows(state,f,p,row,now,seen){
   const hash=digest(ep.url)
   if((state.failedParts?.[hash]||0)>now-24*hour||(state.overlayHits?.[hash]||0)>now-14*24*hour||
     (state.probeRetry?.[hash]||0)>now)continue
-  const q={x:target(f),row,ep,num:p.line,group:'standby',at:now,score:0}
+  const q={x:target(f),row,ep,num:p.line,group:'standby',at:now,score:0,...(edition?{showEdition:true}:{})}
   if(screenedStandby(f,original,q))found.push(q)
  }
  return found

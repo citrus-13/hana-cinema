@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Align queued runs with the last verified catalog
+        id: publicBase
+        run: node .github/rana/queue-base.mjs prepare
       - name: Select the scheduled maintenance pass
         id: schedule
         env:
@@ -65,8 +68,14 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ runner.temp }}/rana-stage
-          key: rana-stage-v3-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: rana-stage-v3-
+          key: rana-stage-v4-${{ hashFiles('catalog.json', 'items/*.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # The final v3 data publication is the migration fallback.
+          # A delayed charts pass used its parent and cannot seed this catalog.
+          restore-keys: |
+            rana-stage-v4-${{ hashFiles('catalog.json', 'items/*.json') }}-
+            rana-stage-v4-
+            rana-stage-v3-52823269543-1
+            rana-stage-v3-
       - name: Refresh and test playback
         id: scan
         env:
@@ -75,6 +84,7 @@ jobs:
       - name: Publish reviewed public data only
         if: steps.scan.outputs.publish == 'true'
         env:
+          RANA_START_SHA: ${{ steps.publicBase.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/rana/publish.sh
       - name: Verify the public catalog can be restored
@@ -93,4 +103,4 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ runner.temp }}/rana-stage
-          key: rana-stage-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rana-stage-v4-${{ hashFiles('catalog.json', 'items/*.json') }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -3,7 +3,7 @@
 set -euo pipefail
 test "$GITHUB_REPOSITORY" = citrus-13/hana-cinema
 test "$GITHUB_REF" = refs/heads/main
-test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+node .github/rana/queue-base.mjs verify
 node .github/rana/lite.mjs
 git add -- index.html catalog.json items/[0-9a-f].json
 if git diff --cached --quiet; then exit 0; fi
