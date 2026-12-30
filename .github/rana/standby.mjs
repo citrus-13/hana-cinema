@@ -40,8 +40,20 @@ export function priorityWindow(state,byId,now,large,accelerate=false){
   }
  }}
 }
+// Short titles can fill the first search page with unrelated films.
+// These five verified spellings recover the exact edition in public
+// catalogs. Use them for lookup only, never for a relaxed identity match.
+const preciseTerms=new Map([
+ ['2154348','火线第二季'],['30306401','王国第二季'],['26947951','王国第一季'],
+ ['27031389','去他的世界第一季'],['30137085','信号 长期未解决事件搜查组']
+])
 export const lookupTerm=x=>{
  if(!x.tv)return x.title
+ // Some catalogs use the alternative translation of the season subtitle.
+ // A family query is only a way to find the original, unmodified listing.
+ if(x.id==='37110833'&&x.year==='2026'&&norm(x.title)===norm('斯特莱克探案集：奔跑的坟墓'))return '斯特莱克探案集'
+ const narrow=preciseTerms.get(x.id)
+ if(narrow&&norm(narrow)===norm(x.title))return narrow
  const term=localEditions.term(x)
  if(term)return term
  const base=identifySeason(x.title)?.name||x.title.replace(/\s+(?:完结篇|完結篇)$/u,'')

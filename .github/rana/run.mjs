@@ -276,7 +276,7 @@ export function resultNew(state,tests,metrics,now){
   if(x.localId&&!entry)continue
   const reference=entry&&(q.group==='pair'||row.audioEdition)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
-  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
+  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=reference&&state.timings[digest(reference.url)]||entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
@@ -358,7 +358,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.need==='unconfirmed'||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -511,7 +511,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length&&!(job.pairs&&!stats.backupPlanned))throw Error('All metadata requests failed, last publication retained')
  const references=reviewed.filter(t=>t.reference)
- const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=(t.historical?900:3600))
+ const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=(t.minimum||3600))
  stats.referenceChecks={tested:references.length,measured:measured.length}
  resultExisting(state,reviewed.filter(t=>!t.reference),stats,now)
  if(measured.length)resultExisting(state,measured,stats,now)
@@ -540,6 +540,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   resultExisting(state,verified,stats,now)
  }
  const adopted=resultNew(state,eligible,stats,now)
+ const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
+ if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}
  const reviewedLocals=tested.filter(t=>t.q.localEdition)
  if(reviewedLocals.length)stats.localEditions={tested:reviewedLocals.length,added:reviewedLocals.filter(t=>adopted.has(t.q.ep.url)).length}
  const years=tested.filter(t=>yearCandidate(t.q))

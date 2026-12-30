@@ -707,4 +707,175 @@ test('The newly confirmed transport belongs only to its directory and cannot int
  assert(!mediaOK('https://'+h+'/f/index.m3u8',251))
  assert(!pilot.allows('https://xgplay18.dibgrt.com.example/f/part-6.ts'))
  assert(!pilot.allows('https://xgplay99.dibgrt.com/f/part-6.ts'))
+ assert(!pilot.allows('https://svip6.dibgrt.com/f/part-6.ts'))
+})
+
+test('A stale unconfirmed partner permits a limited, independent, length-checked third option',async()=>{
+ const s=initial(1,2),f=s.catalog.films[0],slot=s.items[f.id][0]
+ s.catalog.films=[f]
+ const old=slot.lines[0]
+ old.checkedAt=now-24*hour
+ const second={...old,provider:'8',url:makeRow(s,f,{line:8}).episodes[0].url,checkedAt:now-hour}
+ slot.lines.push(second)
+ const id=digest(old.url)
+ const get=async()=> (await run(s)).pool
+ s.partnerRetry={[id]:now+6*hour}
+ assert.equal((await get()).length,0) // another hostname with the same path
+ second.url=second.url.replace('/new/','/second/')
+ s.partnerRetry={}
+ const before=structuredClone(slot.lines)
+ assert.equal((await get()).length,0)
+ for(const until of [now-1,now,now+25*hour,Infinity,NaN,'invalid']){
+  s.partnerRetry={[id]:until}
+  assert.equal((await get()).length,0)
+ }
+ s.partnerRetry={[id]:now+6*hour}
+ const pool=await get()
+ assert.equal(pool.length,1)
+ const q=pool[0]
+ assert.equal(q.need,'unconfirmed')
+ assert.equal(q.num,22)
+ assert.equal(newTarget(q).samples,3)
+ assert.equal(referenceChecks(s,pool)[0].minimum,3600)
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+ s.timings[id]=5600
+ assert.equal(resultNew(s,[{q,r:{...good,duration:6000}}],{},now).size,0)
+ assert.equal(resultNew(s,[{q,r:{...good,frameChecks:2}}],{},now).size,0)
+ assert.equal(resultNew(s,[{q:{...q,need:'single'},r:good}],{},now).size,0)
+ assert.equal(resultNew(s,[{q,r:good}],{},now+6*hour).size,0)
+ old.checkedAt=now-60000
+ assert.equal((await get()).length,0)
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+ old.checkedAt=before[0].checkedAt
+ assert.deepEqual(slot.lines,before)
+ const total=pairTotals(s)
+ assert.equal(resultNew(s,[{q,r:good}],{newLines:0,upgraded:0},now).size,1)
+ assert.equal(slot.lines.length,3)
+ assert.deepEqual(total,pairTotals(s))
+ assert(slot.lines.includes(old)&&slot.lines.includes(second))
+ assert.equal((await get()).length,0)
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+})
+test('Keep the original pairing budget available, including when many rechecks time out',async()=>{
+ const s=initial(18,9)
+ s.partnerRetry={}
+ for(const f of s.catalog.films.slice(0,20)){
+  for(const ep of s.items[f.id]){
+   const main=ep.lines[0]
+   main.checkedAt=now-2*hour
+   ep.lines.push({...main,provider:'8',url:'https://bfikuncdn.com/historical/'+f.id+'/'+ep.key+'/index.m3u8'})
+   s.partnerRetry[digest(main.url)]=now+4*hour
+  }
+ }
+ const {pool}=await run(s)
+ const take=selectPairs(pool,80)
+ assert.equal(take.length,80)
+ const spare=take.filter(q=>q.need==='unconfirmed')
+ assert.equal(spare.length,4)
+ assert.equal(selectPairs(pool,50,spare).filter(q=>q.need==='unconfirmed').length,0)
+ assert.equal(selectPairs(pool,19).filter(q=>q.need==='unconfirmed').length,0)
+ assert.equal(new Set(take.map(q=>q.x.id+'|'+q.ep.key)).size,take.length)
+ const short=pool.find(q=>q.need==='unconfirmed'&&q.x.tv&&q.ep.key==='2')
+ assert(short)
+ assert.equal(newTarget(short).samples,3)
+ assert.equal(referenceChecks(s,[short])[0].minimum,420)
+})
+test('Third-route searches cannot consume more than the combined extra budget',async()=>{
+ const s=initial(90,2)
+ s.partnerRetry={}
+ const trailing=s.catalog.films.filter(f=>f.kind==='电影').slice(-14)
+ for(const f of trailing){
+  const ep=s.items[f.id][0],main=ep.lines[0]
+  main.checkedAt=now-3*hour
+  ep.lines.push({...main,provider:'8',url:'https://bfikuncdn.com/remote/'+f.id+'/1/index.m3u8'})
+  s.partnerRetry[digest(main.url)]=now+4*hour
+ }
+ const calls=[]
+ const opts={sites:[{line:22}],fetcher:async(p,{query})=>{calls.push(query);return []}}
+ const {stats}=await run(s,null,opts)
+ const m=stats.pairSearch
+ assert(m.protectionPicks>0&&m.protectionPicks<=4)
+ assert(m.protectionPicks+m.filmPicks+m.localPicks<=8)
+ assert(calls.length<=96)
+ const previous=new Set(calls)
+ calls.length=0
+ const next=await run(s,null,opts,now+300000)
+ assert(next.stats.pairSearch.protectionPicks<=4)
+ assert(!calls.some(t=>previous.has(t)&&trailing.some(f=>f.title===t)))
+})
+
+test('Narrow lookups still require the right season and refuse a different series',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ for(const [id,title,match] of [['2154348','火线 第二季','火线第二季'],['30306401','王国 第二季','王国第二季'],
+  ['26947951','王国 第一季','王国第一季'],['27031389','去他*的世界 第一季','去他的世界第一季'],
+  ['30137085','信号长期未解决事件搜查组','信号 长期未解决事件搜查组']]){
+  assert.equal(lookupTerm({id,title,tv:true}),match)
+  assert.equal(lookupTerm({id,title:'清风 第二季',tv:true}),'清风')
+  assert.equal(lookupTerm({id,title,tv:false}),title)
+ }
+ const s=initial(1,3),f=s.catalog.films[1]
+ f.title='火线 第二季';f.doubanId='2154348'
+ const row=makeRow(s,f,{line:8})
+ const result=await run(s,null,{sites:[{line:8}],fetcher:async(p,{query})=>query==='火线第二季'?
+  [{...row,title:'火线第五季'},{...row,subjectId:'9999999'},{...row,year:'2014'},row]:[]})
+ assert.equal(result.pool.length,3)
+ assert(result.pool.every(q=>q.x.id===f.doubanId&&q.row.title===f.title))
+ const h='xgplay21.dibgrt.com'
+ assert.deepEqual(Object.keys(segmentHosts).filter(id=>segmentHosts[id].includes(h)),['251'])
+ assert(!allowedHosts.includes(h))
+ assert(!mediaOK('https://'+h+'/manifest.m3u8',251))
+})
+test('Saturated short queries may use three unfilled season searches, within host and time ceilings',async()=>{
+ const s=initial(7,3)
+ const shows=s.catalog.films.filter(f=>f.kind==='剧集')
+ for(const [i,f] of shows.entries())f.title='海风 第'+(i+1)+'季'
+ const views=[],noise=Array.from({length:15},()=>({title:'别的作品',kind:'电影',episodes:[]}))
+ const fetcher=async(p,{query})=>{
+  views.push(query)
+  if(query==='海风')return [...noise,makeRow(s,shows[0],p)]
+  const f=shows.find(g=>g.title.replace(' ','')===query)
+  return f?[makeRow(s,f,p)]:[]
+ }
+ const opts={sites:[{line:8}],fetcher}
+ const first=await run(s,null,opts)
+ assert.equal(first.stats.pairSearch.extraSearches,3)
+ assert.equal(first.stats.pairSearch.extraMatches,9)
+ assert(!views.includes('海风第1季'))
+ assert(first.stats.queriesSaved>=0&&first.stats.sources[8].requests<=96)
+ const previous=new Set(views.filter(x=>x.startsWith('海风第')))
+ views.length=0
+ await run(s,null,opts,now+hour)
+ assert(!views.some(v=>previous.has(v)))
+ const another=structuredClone(s)
+ another.pairSearched={}
+ const tight=await run(another,null,{...opts,deadline:Date.now()+6500})
+ assert.equal(tight.stats.pairSearch.extraSearches,0)
+ const denied=await run(another,null,{...opts,fetcher:async(p,o)=>{
+  if(o.query==='海风')throw Object.assign(Error('limited'),{httpStatus:429})
+  return fetcher(p,o)
+ }})
+ assert.equal(denied.stats.pairSearch.extraSearches,0)
+ assert.equal(denied.stats.sources[8].reason,'HTTP 429')
+})
+
+test('Segment mirrors are specific to their provider and cannot become new playback routes',()=>{
+ const global=createRequestPolicy(allowedHosts)
+ const pilot=createRequestPolicy([...allowedHosts,...segmentHosts[251]])
+ for(const h of segmentHosts[251]){
+  assert.deepEqual(Object.keys(segmentHosts).filter(key=>segmentHosts[key].includes(h)),['251'])
+  assert(!global.allows('https://'+h+'/sample.ts'))
+  assert(pilot.allows('https://'+h+'/sample.ts'))
+  assert(!pilot.allows('https://'+h+'.example/sample.ts'))
+  assert(!mediaOK('https://'+h+'/index.m3u8',251))
+ }
+ for(const n of [13,14,16,20])assert(segmentHosts[251].includes('xgplay'+n+'.dibgrt.com'))
+})
+
+test('A translated subtitle changes only the search term of its own edition',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ const t={tv:true,id:'37110833',title:'斯特莱克探案集：奔跑的坟墓',year:'2026'}
+ assert.equal(lookupTerm(t),'斯特莱克探案集')
+ for(const change of [{year:'2025'},{tv:false},{id:'37110834'},{title:'斯特莱克探案集：其他'}]){
+  assert.equal(lookupTerm({...t,...change}),change.title||t.title)
+ }
 })

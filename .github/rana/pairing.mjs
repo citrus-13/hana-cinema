@@ -26,11 +26,22 @@ const names=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>
 // https://bfzy1.tv/index.php/help.html?home= . Neither is a reliable
 // second choice for visitors abroad. Keep the original routes in place.
 const restricted=l=>l.provider==='212'||l.provider==='1'
-export function routeNeed(f,e){
+// A failed partner recheck is advisory. During its limited retry window
+// look for another independent option without changing either old line.
+// Capped at three OK lines. Never count the precaution as a new dual.
+function unconfirmed(e,all,state,now){
+ if(!state?.partnerRetry||!Number.isSafeInteger(now)||e.lines.filter(l=>l.state==='ok').length!==2)return false
+ return all.some(l=>{
+  const until=state.partnerRetry[digest(l.url)]
+  return Number.isSafeInteger(until)&&until>now&&until<=now+24*hour&&
+   Number.isSafeInteger(l.checkedAt)&&l.checkedAt<now-hour
+ })
+}
+export function routeNeed(f,e,state,now){
  const all=readyRoutes(e,f)
  if(!all.length)return ''
  if(all.length===1)return restricted(all[0])?'regional':'single'
- if(!all.some(restricted))return ''
+ if(!all.some(restricted))return unconfirmed(e,all,state,now)?'unconfirmed':''
  const other=readyRoutes({lines:e.lines.filter(l=>!restricted(l))},f)
  return other.length===0?'regional':other.length===1?'secondOutside':''
 }
@@ -45,10 +56,10 @@ export function reachTotals(s){
  }
  return totals
 }
-function independent(f,e,url,provider){
- return !!routeNeed(f,e)&&readyRoutes(e,f).every(l=>distinctOrigin(l,{url,provider})&&new URL(l.url).pathname!==new URL(url).pathname)
+function independent(f,e,url,provider,s,now){
+ return !!routeNeed(f,e,s,now)&&readyRoutes(e,f).every(l=>distinctOrigin(l,{url,provider})&&new URL(l.url).pathname!==new URL(url).pathname)
 }
-const single=(state,f,e,now)=>mainPart(f,e,now)&&episodeEligible(f,e)&&!!routeNeed(f,e)
+const single=(state,f,e,now)=>mainPart(f,e,now)&&episodeEligible(f,e)&&!!routeNeed(f,e,state,now)
 function eligible(s,f,now){
  return !!f.year&&!f.credit&&(f.kind==='电影'||overseas(f))&&!excluded(f)&&!paidRelease(f)&&
   !s.catalog.cinema?.retry?.[f.id]&&(f.kind!=='电影'||s.items[f.id]?.length===1)&&
@@ -118,7 +129,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return !!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return q.need==='unconfirmed'||!!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -131,12 +142,13 @@ export function referenceChecks(s,pending,limit=16){
   const film=films.get(q.x.film?.id)
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
   const l=ep&&readyRoutes(ep,film)[0]
-  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=(q.localEdition?900:3600))continue
-  seen.add(l.url);out.push({film,ep,l,reference:true,...(q.localEdition?{historical:true}:{})})
+  const minimum=q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
+  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=minimum)continue
+  seen.add(l.url);out.push({film,ep,l,reference:true,minimum,...(q.localEdition?{historical:true}:{})})
  }
  return out
 }
-export function admitPair(f,entry,q,r,prior){
+export function admitPair(f,entry,q,r,prior,state,now){
  const binding=localEditions.binding(q.num,q.row,q.ep)
  if(q.localEdition||binding){
   if(q.group!=='pair'||!q.localEdition||!binding||q.x.localId!==binding.rec.id||!localTiming(r,prior)||
@@ -153,7 +165,14 @@ export function admitPair(f,entry,q,r,prior){
     (q.group!=='pair'||!Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<3600||r.duration<3600||
      Math.abs(prior-r.duration)>Math.max(120,prior*.05)))return false
  if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
- return independent(f,entry,q.ep.url,q.num)
+ const protection=routeNeed(f,entry,state,now)==='unconfirmed'
+ if(protection||q.need==='unconfirmed'){
+  const minimum=f.kind==='剧集'&&!doublePart(q.ep)?420:3600
+  if(!protection||q.need!=='unconfirmed'||q.group!=='pair'||r.frameChecks<3||
+    !Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<minimum||r.duration<minimum||
+    Math.abs(prior-r.duration)>Math.max(45,prior*.05))return false
+ }
+ return independent(f,entry,q.ep.url,q.num,state,now)
 }
 
 export function pairTotals(s){
@@ -193,7 +212,7 @@ function standbySlot(state,idx,f,ep,num,now){
     onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
  const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
  if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
- if(!independent(f,original,ep.url,num))return
+ if(!independent(f,original,ep.url,num,state,now))return
  const h=digest(ep.url)
  if((state.failedParts?.[h]||0)>now-24*hour||(state.overlayHits?.[h]||0)>now-14*24*hour||
     (state.probeRetry?.[h]||0)>now||state.misses?.[h])return
@@ -236,7 +255,7 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
   if(!acceptable({...slim,episodes:[ep]},num))continue
   const part={key:ep.key,title:ep.title,url:ep.url}
-  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot),...(binding?{localEdition:true}:{})})
+  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot,state,now),...(binding?{localEdition:true}:{})})
  }
  return out
 }
@@ -275,8 +294,16 @@ function seriesWindow(state,idx,rotation,found,now){
  const budget=Math.min(8,Math.max(0,96-terms.size))
  const recent=new Map(Object.entries(state.pairSearched||{}).filter(([hash,at])=>
   /^[0-9a-f]{64}$/.test(hash)&&Number.isSafeInteger(at)&&at>now-6*hour&&at<=now))
- const groups=new Map(),movies=[],reviewed=[]
+ const groups=new Map(),movies=[],reviewed=[],protect=[]
  for(const f of idx.ready.values()){
+  if(f.doubanId&&state.partnerRetry&&idx.byId.get(f.doubanId)===f){
+   const x=target(f),term=lookupTerm(x)
+   if(!terms.has(term)&&norm(term).length>=2&&term.length<=90&&
+      (recent.get(digest(term))||0)<now-hour&&state.items[f.id].some(e=>
+       !present.has(x.id+'|'+e.key)&&routeNeed(f,e,state,now)==='unconfirmed')){
+    protect.push(x)
+   }
+  }
   if(f.kind==='剧集'&&!f.doubanId&&idx.byTitle.get(titleID(f))===f){
    const x=target(f),term=localEditions.term(x)
    if(term&&!terms.has(term)&&!recent.has(digest(term))&&
@@ -297,15 +324,18 @@ function seriesWindow(state,idx,rotation,found,now){
   if(gap>g.best){g.x=x;g.best=gap}
   groups.set(term,g)
  }
- const extra=[...groups.values()].filter(g=>g.need>=8)
-  .sort((a,b)=>b.need-a.need||b.best-a.best||a.x.id.localeCompare(b.x.id)).slice(0,budget)
+ const exact=g=>norm(lookupTerm(g.x))===norm(g.x.title)&&!!identifySeason(g.x.title)
+ const extra=[...groups.values()].filter(g=>g.need>=8||exact(g))
+  .sort((a,b)=>Number(exact(b))-Number(exact(a))||b.need-a.need||b.best-a.best||a.x.id.localeCompare(b.x.id)).slice(0,budget)
  const ordered=rotation.slice()
  const spare=Math.max(0,Math.min(8,96-terms.size-extra.length))
- const localPicks=reviewed.slice(0,Math.min(3,spare))
+ const protectedPicks=protect.sort((a,b)=>Number(a.tv)-Number(b.tv)||a.id.localeCompare(b.id))
+  .slice(0,Math.min(4,spare))
+ const localPicks=reviewed.slice(0,Math.min(3,spare-protectedPicks.length))
  const filmPicks=movies.sort((a,b)=>Number(movieLeads.has(b.id))-Number(movieLeads.has(a.id))||
-  Number(audioLead(b.id,251))-Number(audioLead(a.id,251))||a.id.localeCompare(b.id)).slice(0,spare-localPicks.length)
- ordered.splice(6,0,...localPicks,...filmPicks,...extra.map(g=>g.x))
- return {ordered,localPicks:localPicks.length,filmPicks:filmPicks.length,ids:new Set(extra.flatMap(g=>g.ids)),size:extra.length,need:extra.reduce((n,g)=>n+g.need,0),
+  Number(audioLead(b.id,251))-Number(audioLead(a.id,251))||a.id.localeCompare(b.id)).slice(0,spare-localPicks.length-protectedPicks.length)
+ ordered.splice(6,0,...protectedPicks,...localPicks,...filmPicks,...extra.map(g=>g.x))
+ return {ordered,protectionPicks:protectedPicks.length,localPicks:localPicks.length,filmPicks:filmPicks.length,ids:new Set(extra.flatMap(g=>g.ids)),size:extra.length,need:extra.reduce((n,g)=>n+g.need,0),
   commit(done){
    // Only record successful catalog responses. The normal rotation above
    // remains free to retry earlier. Store neither raw queries nor links.
@@ -330,6 +360,12 @@ function weight(state,q,idx){
 }
 export function selectPairs(candidates,limit,occupied=[]){
  if(limit<=0)return []
+ if(candidates.some(q=>q.need==='unconfirmed')){
+  const cap=Math.min(4-occupied.filter(q=>q.need==='unconfirmed').length,Math.floor(limit/20))
+  const extra=interleave(candidates.filter(q=>q.need==='unconfirmed'),cap,occupied)
+  const rest=selectPairs(candidates.filter(q=>q.need!=='unconfirmed'),limit-extra.length,[...occupied,...extra])
+  return [...extra,...rest]
+ }
  const first=candidates.filter(q=>q.need==='regional'),third=candidates.filter(q=>q.need==='secondOutside')
  if(!first.length&&!third.length)return interleave(candidates,limit,occupied)
  // Preserve ordinary progress even when one popular multi-season match
@@ -434,24 +470,50 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  stats.pendingTV=focus.ordered.filter(t=>t.tv).length
  stats.pendingMovies=focus.ordered.length-stats.pendingTV
  stats.sources={}
+ // If a short series name yields a full page of unrelated results,
+ // try the exact season after ordinary work. These are optional lookups.
+ // Do not advance the fair rotation on success of a different query.
+ const fallback=new Map(),alternateDone=new Set()
+ for(const x of focus.ordered){
+  const term=lookupTerm(x),season=x.tv&&!x.localId&&identifySeason(x.title)
+  if(!season||norm(term).length>3||norm(term)!==season.key||norm(x.title)===season.key)continue
+  const exact=x.title.replace(/\s+/gu,'')
+  if(groups.includes(exact)||exact.length>70||(s.pairSearched?.[digest(exact)]||0)>now-6*hour)continue
+  const group=fallback.get(term)||[]
+  group.push({id:x.id,exact})
+  fallback.set(term,group)
+ }
+ let extraSearches=0,extraMatches=0
  const cooldown=s.pairCooldown??={}
  const active=sites.filter(p=>!(cooldown[p.line]>now&&cooldown[p.line]<=now+24*hour))
  await Promise.all(active.map(async p=>{
   const m=stats.sources[p.line]={requests:0,nonempty:0,errors:0,matched:0}
   let consecutive=0
-  for(const query of groups){
-   if(Date.now()>deadline)break
+  const search=groups.slice(),queued=new Set(groups)
+  for(const [i,query] of search.entries()){
+   const extra=i>=groups.length
+   if(Date.now()>deadline||m.requests>=96||extra&&(m.errors>0||Date.now()+8000>deadline))break
    if(m.requests)await wait(1100)
+   if(Date.now()>deadline)break
    m.requests++
+   if(extra)extraSearches++
    try{
     const rows=await fetcher(p,{mode:'search',query,timeoutMs:6500})
     consecutive=0
-    done.add(query)
+    if(extra)alternateDone.add(query)
+    else done.add(query)
     if(rows.length)m.nonempty++
+    const hits=new Set()
     for(const row of rows){
      const rowsForFilm=pairRows(s,idx,p.line,row,now)
      m.matched+=rowsForFilm.length
-     for(const q of rowsForFilm)keep(q)
+     if(extra)extraMatches+=rowsForFilm.length
+     for(const q of rowsForFilm){keep(q);hits.add(q.x.id)}
+    }
+    if(!extra&&rows.length>=12)for(const alt of fallback.get(query)||[]){
+     if(search.length>=Math.min(96,groups.length+3))break
+     if(hits.has(alt.id)||queued.has(alt.exact))continue
+     queued.add(alt.exact);search.push(alt.exact)
     }
    }catch(error){
     m.errors++;consecutive++
@@ -465,14 +527,14 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
   stats.feedErrors+=m.errors
  }))
  window.commit(done)
- focus.commit(done)
+ focus.commit(new Set([...done,...alternateDone]))
  stats.backupSearches=focus.ordered.filter(q=>done.has(lookupTerm(q))).length
  stats.backlogScanned=stats.backupSearches
  stats.queriesSaved=stats.backupSearches-done.size
  const pool=[...found.values()]
  const pilot=job.pilots?await pilotSearch(s,focus.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000,ordinary:new Set(pool.map(routeID))}):[]
- stats.pairSearch={cached,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length,
-  focusTerms:focus.size,focusGaps:focus.need,filmPicks:focus.filmPicks,localPicks:focus.localPicks,
+ stats.pairSearch={cached,extraSearches,extraMatches,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length,
+  focusTerms:focus.size,focusGaps:focus.need,protectionPicks:focus.protectionPicks,filmPicks:focus.filmPicks,localPicks:focus.localPicks,
   focusFound:new Set([...pool,...pilot].filter(q=>focus.ids.has(q.x.id)).map(routeID)).size}
  return {pool,pilot,focusIds:focus.ids}
 }
