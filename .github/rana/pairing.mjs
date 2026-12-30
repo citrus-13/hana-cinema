@@ -115,7 +115,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.

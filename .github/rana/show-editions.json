@@ -791,5 +791,50 @@
         ]
       }
     ]
+  },
+  {
+    "subject": "36285939",
+    "title": "斯特莱克探案集：墨黑之心",
+    "area": "英国",
+    "year": "2024",
+    "category": "剧集",
+    "size": 4,
+    "cast": 7,
+    "display": "斯特莱克探案集：墨黑之心第六季",
+    "entries": [
+      {
+        "num": 251,
+        "source": "111410",
+        "identifier": "36285939",
+        "parts": [
+          "3eef3cd0ae3ea7986c48459cb81097f61561520aa729baf0bca5f32e442499fc",
+          "360bb3c2061472d1ef508cb8b7d900b4e3d9d393ffd179bd9ecf6f814d4762d0",
+          "1732b00dc834d55ba7510978359ec5f782816d9c88fd212ad912b6565432039f",
+          "cb42baf80c982609195093dfb988992e2ae10dbc794273c95eb818564c31a24a"
+        ]
+      },
+      {
+        "num": 25,
+        "source": "48006",
+        "identifier": "36285939",
+        "parts": [
+          "76f0958d438d3193ca6123bed0bcda23b8602aa56f9b34fafda1d9ba151da120",
+          "e015a4c2186e2c0dd29b02547e75116b2f61c833d8d1dab35352b9344e5fd3dc",
+          "72596b3208ea4f442a01a00a44b6fa82843399802fffa2d42670501ecfbf7eba",
+          "bf174be4c3c301781f875f935fb4d13be5f7088c06b68e9014553178687f07f9"
+        ]
+      },
+      {
+        "num": 8,
+        "source": "61894",
+        "identifier": "36285939",
+        "parts": [
+          "87eb45454b223a7cb1014b1b08987a0278434c9159119c8c9ebf22252b846ce6",
+          "d0e93e45413a32faad8a20320beca54124c1c2379e00ed80df9eff9da2911c51",
+          "4e95f1f453f62ccdfeca9e1465253c712f0e235a73d9db4ec8c395a86336f920",
+          "94a0f08e620dc9f711f1c60fd5557edf448a95c1d8b727df1cdd27e995101804"
+        ]
+      }
+    ]
   }
 ]

@@ -1,3 +1,4 @@
+import {reviewedFilms} from './reviewed-films.mjs'
 import {firstSeasonRelease,firstSeasonCheck} from './season-identity.mjs'
 import {shows as editions,showTiming} from './show-editions.mjs'
 import {localEditions} from './local-editions.mjs'
@@ -54,6 +55,11 @@ export const lookupTerm=x=>{
  // Some catalogs use the alternative translation of the season subtitle.
  // A family query is only a way to find the original, unmodified listing.
  if(x.id==='37110833'&&x.year==='2026'&&norm(x.title)===norm('斯特莱克探案集：奔跑的坟墓'))return '斯特莱克探案集'
+ if(x.id==='36285939'&&x.year==='2024'&&norm(x.title)===norm('斯特莱克探案集：墨黑之心'))return '斯特莱克探案集'
+ if(x.id==='36801678'&&x.year==='2026'&&norm(x.title)===norm('指环王：力量之戒 第三季'))return '力量之戒'
+ // A shortened search recovers the full subtitle and both cast credits
+ // even on sites which use a different separator before the subtitle.
+ if(x.id==='38623425'&&x.year==='2026'&&norm(x.title)===norm('溺爱男友养成法 ～从性关系到成为本命女孩的故事～'))return '溺爱男友养成法'
  const narrow=preciseTerms.get(x.id)
  if(narrow&&norm(narrow)===norm(x.title))return narrow
  const term=localEditions.term(x)
@@ -62,6 +68,7 @@ export const lookupTerm=x=>{
  return norm(base).length>=2?base:x.title
 }
 export function screenedStandby(f,ep,q,report,prior){
+ if(q.reviewedMovie)return reviewedFilms.agrees(f,ep,q,report,prior)
  if(!isStandbyProvider(q.num))return true
  if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
     q.row.year!==f.year||q.ep.key!==ep.key||!mediaOK(q.ep.url,q.num))return false
@@ -228,7 +235,29 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
    queries.splice(0,queries.length,...selection.queries)
    metrics.focusPlanned=selection.planned
   }
-  for(const [query,match] of queries.slice(0,large&&last.proven?(sustained?24:16):large?8:4)){
+  // A batched detail query uses one slot from the same directory budget.
+  // Pinned movies cannot enter the normal title or subject search.
+  const budget=large&&last.proven?(sustained?24:16):large?8:4
+  const cards=selection&&sustained&&!p.hosts.some(h=>state.mediaCooldown?.[h]>now)?reviewedFilms.needed(state,now):[]
+  if(cards.length&&Date.now()<=deadline){
+   metrics.requests++
+   try{
+    const rows=await fetcher(p,{mode:'detail',ids:cards.map(a=>a.code),timeoutMs:6500})
+    metrics.responses++
+    selection.record(reviewedFilms.topic)
+    const parts=reviewedFilms.choices(cards,rows,now,seen)
+    metrics.reviewed=parts.length
+    metrics.matches+=parts.length
+    for(const q of parts){
+     if(candidates.length>=cap||seen.has(q.ep.url)||occupied.has(partID(q)))continue
+     candidates.push(q);seen.add(q.ep.url);occupied.add(partID(q))
+    }
+   }catch(error){
+    if([401,403,418,429].includes(error.httpStatus))metrics.denied=true
+   }
+  }
+  for(const [query,match] of queries.slice(0,budget-metrics.requests)){
+   if(metrics.denied)break
    if(candidates.length>=cap||Date.now()>deadline)break
    if(metrics.requests)await wait(850)
    metrics.requests++

@@ -262,6 +262,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
+  if(q.reviewedMovie&&(num!==251||!x.localId||q.group!=='standby'))continue
   if(differentCut(row,num)||paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   const track=state.catalog.cinema?.tracks?.[x.id]
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
@@ -280,7 +281,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'&&!q.showEdition||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
-  const reference=entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason)&&readyRoutes(entry,f)[0]
+  const reference=entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now,referenceReports))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r,reference&&state.timings[digest(reference.url)])))continue
@@ -420,8 +421,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...standby)
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
  if(job.pairs){
-  const editions=pending.filter(q=>q.showEdition||q.omittedSeason)
-  const others=pending.filter(q=>!q.showEdition&&!q.omittedSeason)
+  const editions=pending.filter(q=>q.showEdition||q.omittedSeason||q.reviewedMovie)
+  const others=pending.filter(q=>!q.showEdition&&!q.omittedSeason&&!q.reviewedMovie)
   // Measure the exact films before spending the existing reference
   // budget on lower-priority matches. Ordinary candidates can wait.
   const first=others.filter(q=>q.row.audioEdition?.single)
@@ -571,6 +572,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   added:editionTests.filter(t=>adopted.has(t.q.ep.url)).length,
   errors:playbackFailures(editionTests.map(t=>t.r))
  }
+ const historicalFilms=tested.filter(t=>t.q.reviewedMovie)
+ if(historicalFilms.length)stats.reviewedMovies={tested:historicalFilms.length,passed:historicalFilms.filter(candidatePassed).length,
+  added:historicalFilms.filter(t=>adopted.has(t.q.ep.url)).length,errors:playbackFailures(historicalFilms.map(t=>t.r))}
  const firstSeasons=tested.filter(t=>t.q.omittedSeason)
  if(firstSeasons.length)stats.firstSeasons={
   tested:firstSeasons.length,passed:firstSeasons.filter(candidatePassed).length,

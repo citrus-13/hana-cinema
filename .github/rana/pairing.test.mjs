@@ -995,3 +995,29 @@ test('Feature preferences are only bounded catalog lookups and never direct sour
  }
  assert(!preferredFeature(null))
 })
+
+test('Search a known long subtitle by prefix but keep the full identity for matching',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ const title='溺爱男友养成法 ～从性关系到成为本命女孩的故事～'
+ const x={id:'38623425',title,tv:true,year:'2026'}
+ assert.equal(lookupTerm(x),'溺爱男友养成法')
+ for(const v of [{id:'38623426'},{year:'2025'},{tv:false}])assert.equal(lookupTerm({...x,...v}),title)
+ assert.equal(lookupTerm({...x,title:'溺爱男友养成法 另一个故事'}),'溺爱男友养成法 另一个故事')
+ const s=initial(1,3),f=s.catalog.films[1]
+ Object.assign(f,{title,year:x.year,doubanId:x.id})
+ const row=makeRow(s,f,{line:8})
+ const result=await run(s,null,{sites:[{line:8}],fetcher:async(p,{query})=>query==='溺爱男友养成法'?
+  [{...row,title:query+' 另一个故事'},{...row,subjectId:'9999999'},{...row,year:'2014'},row]:[]})
+ assert.equal(result.pool.length,3)
+ assert(result.pool.every(q=>q.x.id===x.id&&q.row.title===title))
+})
+
+test('Bound series queries only generalize the search term for the corresponding season',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ for(const [id,title,year,query] of [['36285939','斯特莱克探案集：墨黑之心','2024','斯特莱克探案集'],['36801678','指环王：力量之戒 第三季','2026','力量之戒']]){
+  assert.equal(lookupTerm({tv:true,id,title,year}),query)
+  assert.equal(lookupTerm({tv:false,id,title,year}),title)
+  assert.notEqual(lookupTerm({tv:true,id,title,year:'2017'}),query)
+  assert.notEqual(lookupTerm({tv:true,id:'123456789',title,year}),query)
+ }
+})
