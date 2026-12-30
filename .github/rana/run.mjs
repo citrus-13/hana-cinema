@@ -460,6 +460,12 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   const checks=await run(replay.map(t=>({url:t.l.url,provider:t.l.provider})),options)
   const m=settlePartners(state,replay,checks,now,verified=>resultExisting(state,verified,stats,now))
   m.sources={};m.errors=playbackFailures(checks)
+  // Only for the small targeted review. Report measured lengths without
+  // exposing playlist addresses or turning a HEAD response into a pass.
+  m.durations=Object.fromEntries(replay.flatMap((t,i)=>{
+   const r=checks[i]
+   return r?.ok&&Number.isFinite(r.duration)&&r.duration>0?[[digest(t.l.url),Math.round(r.duration)]]:[]
+  }))
   for(const t of replay){
    const by=m.sources[t.l.provider]??={selected:0,confirmed:0}
    by.selected++
@@ -562,6 +568,13 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  // Proof is tied to the exact line object measured by this run. It is
  // deliberately discarded before the draft is saved.
  const intervalProof=new Map(measured.filter(t=>t.l.checkedAt===now&&t.r.measuredIntervals).map(t=>[t.l,t.r]))
+ const anchored=references.filter(t=>t.film.doubanId==='2360882'&&t.l.provider==='8')
+ if(anchored.length)stats.intervalChecks={
+  tested:anchored.length,
+  played:anchored.filter(t=>t.r?.ok).length,
+  observed:anchored.filter(t=>t.r?.measuredIntervals).length,
+  confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
+ }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
  const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
  if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}

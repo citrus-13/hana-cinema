@@ -1,3 +1,4 @@
+import {batchEntries,rememberStandbyEntries,uniqueEntry} from './standby-batch.mjs'
 import {reviewedFilms} from './reviewed-films.mjs'
 import {firstSeasonRelease,firstSeasonCheck} from './season-identity.mjs'
 import {shows as editions,showTiming} from './show-editions.mjs'
@@ -213,7 +214,10 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
    last.adopted>=last.tested*.85&&history?.tried>=60&&history.saved<=history.tried&&
    history.saved>=history.tried*.8&&history.quiet<=history.saved&&history.quiet>=history.saved*.90&&
    !p.hosts.some(h=>state.mediaCooldown?.[h]>now)
-  const candidates=[],cap=!last.proven?2:!large?8:strong?96:sustained?48:24
+  const established=strong&&ordinary&&last.tested>=80&&history.tried>=150&&
+   history.saved>=.83*history.tried&&history.quiet>=.95*history.saved&&
+   history.clear<=history.quiet&&history.clear>=.75*history.saved
+  const candidates=[],cap=!last.proven?2:!large?8:established?144:strong?96:sustained?48:24
   metrics.limit=cap
   // Several entries in one directory can point to the same film or
   // episode. Reserve at most one slot per target before spending the cap.
@@ -256,8 +260,46 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
     if([401,403,418,429].includes(error.httpStatus))metrics.denied=true
    }
   }
-  for(const [query,match] of queries.slice(0,budget-metrics.requests)){
-   if(metrics.denied)break
+  // One proven directory can resolve a small group of titles for the
+  // cost of one search. Only suppress a title lookup if all its missing
+  // episodes are already in this pass's queue. Incomplete rows fall back.
+  const entries=selection&&strong&&!metrics.denied?batchEntries(state,now,ordinary,eligible):[]
+  const complete=new Set()
+  if(entries.length&&Date.now()+7500<=deadline){
+   if(metrics.requests)await wait(850)
+   metrics.requests++
+   const audit=metrics.detail={ids:entries.length,matched:0,chosen:0,saved:0}
+   try{
+    const rows=await fetcher(p,{mode:'detail',ids:entries.map(t=>t.code),timeoutMs:6500})
+    metrics.responses++
+    for(const t of entries){
+     selection.record(t.topic)
+     const row=uniqueEntry(t,rows)
+     if(!row)continue
+     const parts=trialRows(state,t.film,p,row,now,seen)
+     if(!parts.length)continue
+     audit.matched++
+     metrics.matches+=parts.length
+     parts.sort((a,b)=>Number(ordinary.has(partID(a)))-Number(ordinary.has(partID(b))))
+     for(const q of parts){
+      if(candidates.length>=cap)break
+      if(seen.has(q.ep.url)||occupied.has(partID(q)))continue
+      candidates.push(q);seen.add(q.ep.url);occupied.add(partID(q));audit.chosen++
+     }
+     if(t.keys.every(k=>occupied.has(t.id+'|'+k)))complete.add(t.id)
+    }
+   }catch(error){
+    if([401,403,418,429].includes(error.httpStatus))metrics.denied=true
+   }
+  }
+  const pending=complete.size?queries.filter(([query,match])=>{
+   if(![...match.keys()].every(id=>complete.has(id)))return true
+   selection.record(query)
+   metrics.detail.saved++
+   return false
+  }):queries
+  for(const [query,match] of pending.slice(0,budget-metrics.requests)){
+   if(metrics.denied||metrics.requests-metrics.responses>=2)break
    if(candidates.length>=cap||Date.now()>deadline)break
    if(metrics.requests)await wait(850)
    metrics.requests++
@@ -297,6 +339,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
  return batches
 }
 export function closePilots(state,stats,tests,adopted,now){
+ rememberStandbyEntries(state,tests,adopted,now)
  for(const p of standbyProviders){
   const m=stats.pilots?.[p.line]
   if(!m)continue
