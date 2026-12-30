@@ -1,3 +1,4 @@
+import {partnerChecks,settlePartners,transportChecks} from './partner.mjs'
 import {confirmedTrack} from './audio-editions.mjs'
 import {checkOpenAlternates} from './open-alternates.mjs'
 import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
@@ -434,6 +435,18 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const pause=mediaPauses(state,now)
  const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
  if(job.pairs)stats.openReleases=await checkOpenAlternates(state,now,run,options)
+ const replay=job.pairs&&!job.dry?transportChecks(state,now,schedule.map(t=>t.url),pause.pausedHosts):[]
+ if(replay.length){
+  const checks=await run(replay.map(t=>({url:t.l.url,provider:t.l.provider})),options)
+  const m=settlePartners(state,replay,checks,now,verified=>resultExisting(state,verified,stats,now))
+  m.sources={};m.errors=playbackFailures(checks)
+  for(const t of replay){
+   const by=m.sources[t.l.provider]??={selected:0,confirmed:0}
+   by.selected++
+   if(t.l.checkedAt===now)by.confirmed++
+  }
+  stats.transportReview=m
+ }
  const playbackStarted=Date.now()
  const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
  if(reports.length!==schedule.length)throw Error('Incomplete playback reports')
@@ -526,9 +539,18 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   stats.primary={checked:primary.filter(r=>r.error!=='deferred').length,confirmed:verified.length,errors:playbackFailures(primary)}
   resultExisting(state,verified,stats,now)
  }
+ const adopted=resultNew(state,eligible,stats,now)
+ if(job.pairs&&!job.dry&&Date.now()+95000<deadline){
+  const skip=[...targets,...controls].map(t=>t.url).concat([...originals,...replay].map(t=>t.l.url))
+  const partners=partnerChecks(state,now,deadline-Date.now(),skip,pause.pausedHosts)
+  if(partners.length){
+   const results=await run(partners.map(t=>({url:t.l.url,provider:t.l.provider})),options)
+   stats.partners=settlePartners(state,partners,results,now,verified=>resultExisting(state,verified,stats,now))
+   stats.partners.errors=playbackFailures(results)
+  }
+ }
  if(!job.dry)pause.save()
  stats.coolingOrigins=pause.pausedHosts.size
- const adopted=resultNew(state,eligible,stats,now)
  const tracks=tested.filter(t=>t.q.row.audioEdition)
  if(tracks.length)stats.audioEditions={tested:tracks.length,added:tracks.filter(t=>adopted.has(t.q.ep.url)).length}
  stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
