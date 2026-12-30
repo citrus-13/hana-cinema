@@ -162,5 +162,30 @@
       "26718795",
       "36919681"
     ]
+  },
+  {
+    "line": 251,
+    "provider": "厂长资源",
+    "endpoint": "https://api.changzhang.tv/api.php/provide/vod/from/changzhangm3u8/",
+    "format": "JSON",
+    "flag": "changzhangm3u8",
+    "hosts": [
+      "svip11.czzyplay.com"
+    ],
+    "checks": [
+      "1950148",
+      "26336281",
+      "3286548",
+      "37262400",
+      "25845400",
+      "4256328"
+    ],
+    "segments": [
+      "xgplay1.dibgrt.com",
+      "xgplay12.dibgrt.com",
+      "xgplay17.dibgrt.com",
+      "xgplay2.dibgrt.com",
+      "xgplay3.dibgrt.com"
+    ]
   }
 ]

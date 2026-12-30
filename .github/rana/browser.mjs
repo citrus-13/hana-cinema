@@ -95,6 +95,8 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
   const video = document.createElement('video')
+  // The explicitly listed open films allow anonymous cross-origin frames.
+  if(samples&&url.startsWith('https://upload.wikimedia.org/')&&url.endsWith('.webm'))video.crossOrigin='anonymous'
   video.muted = true
   video.defaultMuted = true
   video.playsInline = true

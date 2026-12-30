@@ -23,6 +23,11 @@ const runtimes=new Map(seeds.filter(x=>x.minutes||x.partMinutes).map(x=>[x.id,x]
 // Bound checks to curated subject IDs. Network success alone can describe
 // trailers, clips and truncated encodes. Allow long premieres and finales.
 export function expectedRuntime(x,seconds,key){
+ // The same subject is sometimes attached to the live-action remake.
+ // Accept known theatrical/reissue lengths only: BBFC and Disney 1994,
+ // Festival de Cannes 2016 and the longer Curzon home-video cut.
+ if(x.id==='1301753')return !x.tv&&x.year==='1994'&&[88,94].some(m=>Math.abs(seconds-m*60)<=180)
+ if(x.id==='25977027')return !x.tv&&x.year==='2016'&&[145,168].some(m=>Math.abs(seconds-m*60)<=240)
  const ref=runtimes.get(x.id)
  if(!ref||ref.year!==x.year||ref.tv!==x.tv)return true
  if(!Number.isFinite(seconds)||seconds<=0)return false

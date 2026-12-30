@@ -15,7 +15,34 @@ const id=f=>f.doubanId||'local-'+f.id
 const titleID=f=>norm(f.title)+'|'+f.year+'|'+f.kind
 const target=f=>({id:id(f),...(!f.doubanId?{localId:f.id}:{}),title:f.title,year:f.year,rate:f.rating||'',tv:f.kind==='剧集',film:{id:f.id}})
 const names=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>x.length>=2&&!['未知','佚名','不详','其他','主演'].includes(x)))
-const single=(state,f,e,now)=>mainPart(f,e,now)&&episodeEligible(f,e)&&readyRoutes(e,f).length===1
+// The catalog operator discloses an overseas restriction at
+// https://mujiziyuan02.com/help . Do not infer the visitor's location.
+// Preserve these streams, but prioritize a second, independently tested
+// option outside this directory. Keep conventional counts comparable.
+const restricted=l=>l.provider==='212'
+export function routeNeed(f,e){
+ const all=readyRoutes(e,f)
+ if(!all.length)return ''
+ if(all.length===1)return restricted(all[0])?'regional':'single'
+ if(!all.some(restricted))return ''
+ const other=readyRoutes({lines:e.lines.filter(l=>!restricted(l))},f)
+ return other.length===1?'secondOutside':''
+}
+export function reachTotals(s){
+ const totals={movies:[0,0,0],overseas:[0,0,0]}
+ for(const f of s.catalog.films){
+  const count=f.kind==='电影'?totals.movies:overseas(f)?totals.overseas:null
+  if(count)for(const e of s.items[f.id]){
+   if(!e.lines.some(l=>restricted(l)&&l.state==='ok'&&!onHold(l.url)&&!flagged(f,l)))continue
+   count[readyRoutes({lines:e.lines.filter(l=>!restricted(l))},f).length]++
+  }
+ }
+ return totals
+}
+function independent(f,e,url,provider){
+ return !!routeNeed(f,e)&&readyRoutes(e,f).every(l=>distinctOrigin(l,{url,provider})&&new URL(l.url).pathname!==new URL(url).pathname)
+}
+const single=(state,f,e,now)=>mainPart(f,e,now)&&episodeEligible(f,e)&&!!routeNeed(f,e)
 function eligible(s,f,now){
  return !!f.year&&!f.credit&&(f.kind==='电影'||overseas(f))&&!excluded(f)&&!paidRelease(f)&&
   !s.catalog.cinema?.retry?.[f.id]&&(f.kind!=='电影'||s.items[f.id]?.length===1)&&
@@ -45,9 +72,7 @@ export function admitPair(f,entry,q,r){
     !match(f,{...q.row,episodes:[q.ep]})||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
     !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
  if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
- const live=readyRoutes(entry,f)
- return live.length===1&&distinctOrigin(live[0],{provider:q.num,url:q.ep.url})&&
-  new URL(live[0].url).pathname!==new URL(q.ep.url).pathname
+ return independent(f,entry,q.ep.url,q.num)
 }
 
 export function pairTotals(s){
@@ -80,8 +105,7 @@ function standbySlot(state,idx,f,ep,num,now){
     onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
  const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
  if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
- const main=readyRoutes(original,f)[0]
- if(!distinctOrigin(main,{provider:num,url:ep.url})||new URL(main.url).pathname===new URL(ep.url).pathname)return
+ if(!independent(f,original,ep.url,num))return
  const h=digest(ep.url)
  if((state.failedParts?.[h]||0)>now-24*hour||(state.overlayHits?.[h]||0)>now-14*24*hour||
     (state.probeRetry?.[h]||0)>now||state.misses?.[h])return
@@ -100,22 +124,32 @@ export function pairRows(state,idx,num,row,now,at=now){
  if(Object.values(slim).some(x=>x.length>1600))return []
  const out=[]
  for(const ep of row.episodes){
-  if(!standbySlot(state,idx,f,ep,num,now)||!mainPart(row,ep,now))continue
+  const slot=standbySlot(state,idx,f,ep,num,now)
+  if(!slot||!mainPart(row,ep,now))continue
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
   if(!acceptable({...slim,episodes:[ep]},num))continue
   const part={key:ep.key,title:ep.title,url:ep.url}
-  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair'})
+  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot)})
  }
  return out
 }
 
 export function pairWindow(state,idx,counts=[30,50,5]){
  const rows=[...idx.ready.values()].filter(f=>!f.doubanId||idx.byId.get(f.doubanId)===f)
- const keys=['pairMovieAfter','pairShowAfter','pairLocalAfter']
+ const keys=['pairMovieAfter','pairShowAfter','pairLocalAfter','priorityMoviesAfter','priorityShowsAfter']
+ const lane=f=>!f.doubanId?2:Number(f.kind==='剧集')+(state.items[f.id].some(e=>routeNeed(f,e)==='regional')?3:0)
+ const pools=keys.map(()=>[])
+ for(const f of rows)pools[lane(f)].push(f)
+ const limits=[...counts]
+ for(const i of [0,1]){
+  const n=Math.min(Math.ceil(counts[i]*.36),pools[i+3].length)
+  limits[i]=Math.min(pools[i].length,counts[i]-n)
+  limits[i+3]=counts[i]-limits[i]
+ }
  const lists=keys.map((key,i)=>{
-  const sorted=rows.filter(f=>(!f.doubanId?2:Number(f.kind==='剧集'))===i).sort((a,b)=>a.id.localeCompare(b.id))
+  const sorted=pools[i].sort((a,b)=>a.id.localeCompare(b.id))
   const start=Math.max(0,sorted.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
-  return sorted.slice(start).concat(sorted.slice(0,start)).slice(0,counts[i])
+  return sorted.slice(start).concat(sorted.slice(0,start)).slice(0,limits[i])
  })
  const ordered=[]
  for(let i=0;i<Math.max(...lists.map(v=>v.length));i++)for(const list of lists)if(list[i])ordered.push(target(list[i]))
@@ -131,9 +165,25 @@ function weight(state,q,idx){
  const other=state.items[f.id].some(e=>readyRoutes(e,f).some(l=>l.provider===String(q.num)))
  const p=state.pairPerformance?.[q.num]
  const rate=(Number(p?.saved||0)+3)/(Number(p?.tried||0)+6)
- return Math.round(rate*60)+(other?16:0)+(q.row.subjectId&&f.doubanId?12:0)+(pairBinding(q.ep.url)?5:0)
+ const quality=(Number(p?.clear||0)+1)/(Number(p?.saved||0)+2)
+ return Math.round(rate*60+quality*10)+(other?16:0)+(q.row.subjectId&&f.doubanId?12:0)+(pairBinding(q.ep.url)?5:0)
 }
 export function selectPairs(candidates,limit,occupied=[]){
+ if(limit<=0)return []
+ const first=candidates.filter(q=>q.need==='regional'),third=candidates.filter(q=>q.need==='secondOutside')
+ if(!first.length&&!third.length)return interleave(candidates,limit,occupied)
+ // Preserve ordinary progress even when one popular multi-season match
+ // produces hundreds of regional candidates. Reuse spare slots.
+ const out=interleave(first,Math.ceil(limit*.40),occupied)
+ const standard=candidates.filter(q=>!['regional','secondOutside'].includes(q.need))
+ const extra=Math.min(Math.floor(limit*.12),third.length)
+ out.push(...interleave(standard,limit-out.length-extra,[...occupied,...out]))
+ out.push(...interleave(third,Math.min(extra,limit-out.length),[...occupied,...out]))
+ if(out.length<limit)out.push(...interleave(candidates,limit-out.length,[...occupied,...out]))
+ return out
+}
+function interleave(candidates,limit,occupied){
+ if(limit<=0)return []
  const used=new Set(occupied.map(routeID)),seen=new Set(occupied.map(q=>q.ep.url))
  const movies=[],seasons=new Map(),loads=new Map()
  const top=new Map()
@@ -238,15 +288,22 @@ export function rememberPairs(s,pool,tested,adopted,stats){
  const tried=new Set(),done=new Set()
  for(const {q,r} of tested){
   if(q.group!=='pair'&&q.group!=='standby')continue
-  const m=bySite[q.num]??={tried:0,saved:0,overlays:0}
+  const m=bySite[q.num]??={tried:0,saved:0,clear:0,overlays:0,errors:{}}
   m.tried++
-  if(adopted.has(q.ep.url)){m.saved++;done.add(routeID(q))}
+  if(adopted.has(q.ep.url)){
+   m.saved++;done.add(routeID(q))
+   if(r?.adSignals===0&&r?.overlay===false&&r.width>=1920&&r.height>=700)m.clear++
+  }
   if(r?.overlay)m.overlays++
+  if(!adopted.has(q.ep.url)){
+   const category=r?.ok?'rejected':['screenUnavailable','timeout','accessDenied','rateLimited','hlsError','overlay','mediaDecode','blockedRequest','unsupportedMedia'].includes(r?.error)?r.error:'other'
+   m.errors[category]=(m.errors[category]||0)+1
+  }
   tried.add(q.ep.url)
  }
  for(const [id,m] of Object.entries(bySite)){
   const prev=performance[id]||{saved:0,tried:0},keep=Math.min(.75,120/Math.max(1,prev.tried))
-  performance[id]={saved:m.saved+Math.round(prev.saved*keep),tried:m.tried+Math.round(prev.tried*keep)}
+  performance[id]={clear:m.clear+Math.round((prev.clear||0)*keep),saved:m.saved+Math.round(prev.saved*keep),tried:m.tried+Math.round(prev.tried*keep)}
  }
  const pending=pool.filter(q=>!tried.has(q.ep.url)&&!done.has(routeID(q)))
  const leaders=selectPairs(pending,1200)

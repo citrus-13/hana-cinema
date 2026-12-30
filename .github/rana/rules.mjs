@@ -35,12 +35,24 @@ export const openFilms=new Map([
 const publicEditions=JSON.parse(readFileSync(new URL('./public-versions.json',import.meta.url)))
 const reviewedMedia=new Map(Object.entries(publicEditions).flatMap(([id,edition])=>
  edition.media.map(([provider,hash])=>[hash,{id,provider,seconds:edition.seconds}])))
+export const publicAlternates=new Map()
+for(const [id,pin] of Object.entries(publicEditions)){
+ const other=pin.standby
+ if(!other)continue
+ if(other.provider!=='commons'||!/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[A-Za-z0-9_!.%-]+\.webm$/.test(other.url)||
+    digest(other.url)!==other.hash||reviewedMedia.has(other.hash)||!Number.isSafeInteger(other.bytes)||other.bytes<=0)throw Error('invalid open release')
+ publicAlternates.set(id,{...other,seconds:pin.seconds})
+ reviewedMedia.set(other.hash,{id,provider:other.provider,seconds:pin.seconds,secondary:true})
+}
 export const reviewedFile=url=>typeof url==='string'&&reviewedMedia.get(digest(url))
 export function reviewedFilm(f,eps){
  const pin=publicEditions[f.id]
- if(!pin||!f.credit||eps?.length!==1||eps[0].lines.length!==pin.media.length)return false
+ if(!pin||!f.credit||eps?.length!==1)return false
+ const lines=eps[0].lines
+ const extra=pin.standby&&lines.some(l=>l.provider===pin.standby.provider&&l.url===pin.standby.url)
  const identity=digest(JSON.stringify([f.title,f.year,f.kind,f.alias,f.poster,f.backdrop,f.credit,f.doubanId||'']))
- return pin.identity===identity&&pin.media.every(([p,h])=>eps[0].lines.some(l=>l.provider===p&&digest(l.url)===h))
+ return (extra?pin.standby.identity:pin.identity)===identity&&lines.length===pin.media.length+Number(!!extra)&&
+  pin.media.every(([p,h])=>lines.some(l=>l.provider===p&&digest(l.url)===h))
 }
 export const mediaOK=(s,p)=>{
  try{
@@ -136,7 +148,9 @@ function inspectionOrder(a,b){
 }
 export function orderLines(lines){
  const sorted=[...lines].sort((a,b)=>a.state===b.state
-  ? Number(overlay(a))-Number(overlay(b))||inspectionOrder(a,b)||compareLines(a,b)
+  ? Number(overlay(a))-Number(overlay(b))||
+    Number(!!reviewedFile(a.url)?.secondary)-Number(!!reviewedFile(b.url)?.secondary)||
+    inspectionOrder(a,b)||compareLines(a,b)
   : compareLines(a,b)), seen=new Set()
  return sorted.filter(l=>{
   if(seen.has(l.url))return false

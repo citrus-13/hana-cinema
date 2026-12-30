@@ -257,6 +257,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }
  await Promise.all(providers.map(async p=>{
   const report=stats.sources[p.line]={requests:0,nonempty:0,errors:0}
+  const pause=state.pairCooldown?.[p.line]
+  if(pause>now&&pause<=now+86400000){report.reason='cooldown';return}
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
   // One lookup serves all selected seasons of the same family. Do not lose
@@ -351,7 +353,10 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     report.errors++;stats.feedErrors++
     report.reason=error.httpStatus?'HTTP '+error.httpStatus:
      error.message==='Catalog request timed out'?'timeout':'request/parse'
-    if([401,403,418,429].includes(error.httpStatus))break
+    if([401,403,418,429].includes(error.httpStatus)){
+     if(!plan.dry){state.pairCooldown??={};state.pairCooldown[p.line]=now+86400000}
+     break
+    }
    }
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }

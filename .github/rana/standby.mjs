@@ -92,7 +92,12 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
   const candidates=[],cap=last.proven?(large?24:8):2
   const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
-  if(p.checks?.length&&!last.proven)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
+  if(p.checks?.length&&!last.proven){
+   // Try one known film and one series before spending a whole pilot on
+   // variants of a single season. If one already has a backup, keep rotating.
+   const rank=group=>Math.min(...[...group[1].keys()].map(id=>p.checks.includes(id)?p.checks.indexOf(id):1000))
+   queries.sort((a,b)=>rank(a)-rank(b))
+  }
   else if(queries.length)queries.push(...queries.splice(0,Math.abs(p.line-101)%queries.length))
   for(const [query,match] of queries.slice(0,large&&last.proven?16:large?8:4)){
    if(candidates.length>=cap||Date.now()>deadline)break

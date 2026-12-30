@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import {admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs} from './pairing.mjs'
-import {maintenanceMode,resultNew} from './run.mjs'
+import {maintenanceMode,resultNew,mediaPauses,resultExisting} from './run.mjs'
 import {charts,digest,plan,mediaOK,segmentHosts,allowedHosts} from './rules.mjs'
 import {playQueue,createRequestPolicy} from './browser.mjs'
 import {searchCursors} from './state.mjs'
@@ -156,4 +156,62 @@ test('Rate limiting persists across batches and stays out of metrics',async()=>{
  await playQueue(queue,5,async(t,i,deferred)=>{assert(deferred)},m,paused)
  assert.equal(m.throttled,1)
  assert(!JSON.stringify(m).includes('cdn.com'))
+})
+test('A region-limited provider stays available and stops receiving additions after two other independent origins',async()=>{
+ const s=initial(1,2),f=s.catalog.films[1],ep=s.items[f.id][0]
+ ep.lines[0]={provider:'212',state:'ok',url:'https://mujizybf08.com/limited/1/index.m3u8'}
+ const regional=(await run(s)).pool.filter(q=>q.need==='regional')
+ assert(regional.length>1)
+ assert.equal(selectPairs(regional,1).length,1)
+ const q=regional[0],o=ep.lines[0]
+ assert(resultNew(s,[{q,r:good}],{newLines:0,upgraded:0},now).size)
+ assert(ep.lines.includes(o))
+ const same=(await run(s)).pool.filter(q=>q.need==='secondOutside')
+ assert.equal(same.length,0)
+ const variant=r=>({...r,episodes:r.episodes.map(e=>({...e,url:e.url.replace('/new/','/separate/')}))})
+ const extra=(await run(s,variant)).pool.filter(q=>q.need==='secondOutside')
+ assert(extra.length)
+ assert(extra.every(t=>t.num!==q.num))
+ assert.equal(resultNew(s,[{q:extra[0],r:good}],{newLines:0,upgraded:0},now).size,1)
+ assert.equal(ep.lines.length,3)
+ assert(ep.lines.includes(o))
+ assert(!(await run(s,variant)).pool.some(t=>t.ep.key===ep.key&&t.x.id===f.doubanId))
+})
+test('Regional priority cannot monopolize a round or starve normal first alternatives',async()=>{
+ const s=initial(3,24)
+ const {pool}=await run(s)
+ for(const q of pool)if(q.x.tv)q.need=Number(q.ep.key)%2?'regional':'single'
+ const selected=selectPairs(pool,30)
+ assert.equal(selected.length,30)
+ assert.equal(selected.filter(q=>q.need==='regional').length,12)
+ assert(selected.some(q=>!q.x.tv))
+ assert.equal(new Set(selected.map(q=>q.x.id+'|'+q.ep.key)).size,30)
+})
+test('Media cooldown honors only approved hosts, expires, and never downgrades a protected working line',()=>{
+ const s=initial(1),approved='bfikuncdn.com'
+ s.mediaCooldown={[approved]:now+hour,'notapproved.invalid':now+hour,'hd.kuktxu.com':now+30*hour}
+ const pause=mediaPauses(s,now)
+ assert.deepEqual([...pause.pausedHosts],[approved])
+ pause.pausedHosts.add('hn.bfvvs.com')
+ pause.pausedHosts.add('other.invalid')
+ pause.save()
+ assert.equal(s.mediaCooldown[approved],now+hour)
+ assert(!s.mediaCooldown['other.invalid'])
+ assert.equal(s.mediaCooldown['hn.bfvvs.com'],now+24*hour)
+ assert(!mediaPauses(s,now+25*hour).pausedHosts.size)
+ const film=s.catalog.films[1],ep=s.items[film.id][0],l=ep.lines[0]
+ s.misses[digest(l.url)]={count:1,stamp:now-23*hour}
+ const second=s.items[film.id][1]
+ resultExisting(s,[{film,ep,l,r:{error:'accessDenied'}},{film,ep:second,l:second.lines[0],r:good}],{confirmed:0,down:0},now)
+ assert.equal(l.state,'ok')
+ assert.equal(s.misses[digest(l.url)].count,1)
+})
+test('A 120 minute remake cannot be attached to a 1994 animation with a copied subject number',async()=>{
+ const {expectedRuntime}=await import('./backlog.mjs')
+ const animation={id:'1301753',year:'1994',tv:false}
+ for(const seconds of [88*60+11,94*60])assert(expectedRuntime(animation,seconds,'1'))
+ for(const seconds of [7217,118*60,180])assert(!expectedRuntime(animation,seconds,'1'))
+ const movie={id:'25977027',year:'2016',tv:false}
+ for(const minutes of [144,145,168])assert(expectedRuntime(movie,minutes*60,'1'))
+ assert(!expectedRuntime(movie,110*60,'1'))
 })

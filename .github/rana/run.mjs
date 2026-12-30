@@ -1,4 +1,5 @@
-import {admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs} from './pairing.mjs'
+import {checkOpenAlternates} from './open-alternates.mjs'
+import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs} from './pairing.mjs'
 import {additionalChecks,saveBatch} from './accelerate.mjs'
 import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
@@ -184,6 +185,7 @@ export function resultExisting(state,tests,metrics,now){
  const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
  const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
  for(const {film,ep,l,r,backup,samples} of tests){
+  if(r?.error==='accessDenied'||r?.error==='rateLimited')continue
   if(backup){
    const main=readyRoutes(ep,film)[0]
    const prior=main&&state.timings[digest(main.url)]
@@ -312,6 +314,16 @@ export function newTarget(q){
  const premiere=!q.x.tv||q.ep.key==='1'||q.ep.key==='1-2'
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
+// Only per-origin expiry times on the fixed public allowlist survive a run.
+// Do not turn a runner's access denial into a public playback downgrade.
+export function mediaPauses(state,now){
+ const stored=state.mediaCooldown||{}
+ const pausedHosts=new Set(allowedHosts.filter(h=>Number.isSafeInteger(stored[h])&&stored[h]>now&&stored[h]<=now+day))
+ const existing=new Set(pausedHosts)
+ return {pausedHosts,save(){
+  state.mediaCooldown=Object.fromEntries([...pausedHosts].filter(h=>allowedHosts.includes(h)).map(h=>[h,existing.has(h)?stored[h]:now+day]))
+ }}
+}
 // The existing schedule visits every local hour. A late or coalesced run
 // still refreshes the general discovery rotation before it gets stale.
 export function maintenanceMode(request,state,now){
@@ -328,6 +340,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  job.accelerate=!job.dry
  const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
  stats.pairBefore=pairTotals(state)
+ stats.reachBefore=reachTotals(state)
  if(job.charts){
   const b=await (deps.charts||refreshCharts)(state.catalog.board,{weekly:job.weekly,now})
   state.catalog.board=b.board;stats.updated=b.updated;stats.failed=b.failed
@@ -364,7 +377,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const controls=job.fill||job.pairs?fillControls(state,review,now):[]
  const schedule=[...targets,...controls].map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
- const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:new Set(),timeout:16000,allowedHosts,segmentHosts,deadline}
+ const pause=mediaPauses(state,now)
+ const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
+ if(job.pairs)stats.openReleases=await checkOpenAlternates(state,now,run,options)
  const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
  if(reports.length!==schedule.length)throw Error('Incomplete playback reports')
  const results=[]
@@ -405,6 +420,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...batch.candidates)
  targets.push(...more.slice(batch.reviews.length),...more.slice(0,batch.reviews.length))
  results.push(...fresh,...moreReports.slice(0,batch.reviews.length))
+ if(!job.dry)pause.save()
+ stats.coolingOrigins=pause.pausedHosts.size
+ if(job.pairs)stats.newLines+=stats.openReleases.added
  stats.deferred=results.filter(r=>r.error==='deferred').length
  stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
@@ -451,6 +469,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(!job.dry)persist(root,cache,base,state,publish)
  stats.routes=routeStats(state)
  stats.pairAfter=pairTotals(state)
+ stats.reachAfter=reachTotals(state)
  console.log('Summary',JSON.stringify(stats))
  if(process.env.GITHUB_STEP_SUMMARY&&stats.sources){
   const lines=Object.entries(stats.sources).map(([id,r])=>
@@ -459,6 +478,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
    '### 采集情况','',gaps,'',
    '仅单线的电影 '+stats.pairBefore.movies[1]+' → '+stats.pairAfter.movies[1]+' 部，海外剧 '+stats.pairBefore.overseas[1]+' → '+stats.pairAfter.overseas[1]+' 集。双线路按不同来源和不同播放域名逐集计算。','',
+   '仅来源 212 的电影 '+stats.reachBefore.movies[0]+' → '+stats.reachAfter.movies[0]+' 部，海外剧 '+stats.reachBefore.overseas[0]+' → '+stats.reachAfter.overseas[0]+' 集。该来源公开说明存在地区限制。','',
+   ...(stats.openReleases?.planned?['公开授权电影另测 '+stats.openReleases.planned+' 部，主备均通过并增加备线 '+stats.openReleases.added+' 部。','']:[]),
    '本轮同时试播峰值 '+(stats.activity.peak||0)+'，同一来源峰值 '+(stats.activity.perProviderPeak||0)+'。','',
    ...(stats.controlTests?['近期可播对照通过 '+stats.controlPassed+' / '+stats.controlTests+'，不计入补库数。','']:[]),
    '追加试播电影 '+stats.accelerated.movies+' 部、海外剧 '+stats.accelerated.overseas+' 集，入库或复测通过 '+(stats.accelerated.added+stats.accelerated.restored)+' 条，延后 '+stats.accelerated.deferred+' 条。','',
