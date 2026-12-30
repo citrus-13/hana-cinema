@@ -121,7 +121,7 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
   document.body.append(video)
   let hls, done = false, firstPlaying = 0, adSignals = 0, bitrate = 0, frameHandle
   let frames = 0, frameTime = 0, initialTime, target, previous = 0, seeked = false
-  let qualityWork = Promise.resolve(), qualityFailed = false
+  let qualityWork = Promise.resolve(), qualityFailed = false, mediaStage
   const hasFrameCallbacks = typeof video.requestVideoFrameCallback === 'function'
   return new Promise(resolve => {
     const finish = async error => {
@@ -144,6 +144,7 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
       output.adSignals = adSignals
       if (qualityFailed) error ||= 'qualityCheckFailed'
       if (error) { output.ok = false; output.error = error }
+      if (error === 'hlsError' && mediaStage) output.mediaStage = mediaStage
       resolve(output)
     }
     const timer = setTimeout(() => void finish('timeout'), timeout)
@@ -226,7 +227,14 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
           const status=Number(data.response?.code)
           if (status===429) { void finish('rateLimited'); return }
           if (status===401 || status===403) { void finish('accessDenied'); return }
-          if (data.fatal || ['manifestLoadError', 'levelLoadError', 'fragLoadError'].includes(data.details)) void finish('hlsError')
+          if (data.fatal || ['manifestLoadError', 'levelLoadError', 'fragLoadError'].includes(data.details)) {
+            const stage = /^manifest/i.test(data.details) ? 'manifest' : /^level/i.test(data.details) ? 'level' :
+              /^frag/i.test(data.details) ? 'segment' : 'stream'
+            const reason = status === 410 || status === 404 ? 'missing' : status >= 500 && status < 600 ? 'server' :
+              /parsing|codec|incompatible/i.test(data.details) ? 'format' : 'transport'
+            mediaStage = stage + '-' + reason
+            void finish('hlsError')
+          }
         })
         hls.on(Engine.Events.LEVEL_LOADED, (_, data) => {
           if (done) return

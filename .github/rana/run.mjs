@@ -1,3 +1,4 @@
+import {confirmedTrack} from './audio-editions.mjs'
 import {checkOpenAlternates} from './open-alternates.mjs'
 import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
 import {additionalChecks,saveBatch} from './accelerate.mjs'
@@ -171,6 +172,20 @@ export function checkAvailability(reviewed,controls){
  if(reviewed.length>=5&&!good&&!reviewed.some(t=>t.r?.ok))throw Error('Playback checks unavailable, last publication retained')
 }
 const knownFailures=new Set(['accessDenied','rateLimited','overlay','blockedRequest','browserUnavailable','chromeUnavailable','invalidAllowlist','invalidTarget','hlsError','probeError','screenUnavailable','seekFailed','seekUnavailable','timeout','unsupportedMedia','browserProbeFailed','mediaNetwork','mediaDecode','qualityCheckFailed','playbackBlocked','playbackFailed'])
+// Keep only fixed diagnostic buckets. No hostnames, raw errors or
+// request data from the playback page should enter public run logs.
+export function mediaFailureStages(targets,results){
+ const out={}
+ for(const [i,r] of results.entries()){
+  if(r?.ok||r?.error!=='hlsError'||typeof r.mediaStage!=='string'||
+   !/^(?:manifest|level|segment|stream)-(?:missing|server|format|transport)$/.test(r.mediaStage))continue
+  const p=String(targets[i]?.provider)
+  if(!/^[1-9]\d{0,2}$/.test(p))continue
+  const group=out[p]??={}
+  group[r.mediaStage]=(group[r.mediaStage]||0)+1
+ }
+ return out
+}
 export function playbackFailures(results){
  const out={}
  for(const r of results){
@@ -258,7 +273,8 @@ export function resultNew(state,tests,metrics,now){
   if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
-  const reference=entry&&q.group==='pair'&&readyRoutes(entry,f)[0]
+  const reference=entry&&(q.group==='pair'||row.audioEdition)&&readyRoutes(entry,f)[0]
+  if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
   if(f&&!episodeEligible(f,ep))continue
@@ -395,6 +411,10 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...standby)
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
  if(job.pairs)review.push(...referenceChecks(state,pending))
+ else if(!job.dry&&pending.some(q=>q.row.audioEdition)){
+  const present=new Set(review.map(t=>t.l.url))
+  review.push(...referenceChecks(state,pending.filter(q=>q.row.audioEdition)).filter(t=>!present.has(t.l.url)))
+ }
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
@@ -440,7 +460,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
  const leftAt=Date.now()
  const batch=job.pairs?{
-  reviews:[],candidates:remainingPairs(found.pool,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt)
+  reviews:[],candidates:remainingPairs(found.pool,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt,true)
  }:job.accelerate&&leftAt+35000<deadline&&stats.feeds?
   additionalChecks(state,review,pending,now,job.fill?240:job.daily?184:140):{reviews:[],candidates:[]}
  // The scheduled general refresh can also test unclaimed queued
@@ -474,6 +494,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  stats.probeErrors=playbackFailures(results)
+ stats.mediaFailures=mediaFailureStages(targets,results)
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length&&!(job.pairs&&!stats.backupPlanned))throw Error('All metadata requests failed, last publication retained')
  const references=reviewed.filter(t=>t.reference)
@@ -508,9 +529,16 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(!job.dry)pause.save()
  stats.coolingOrigins=pause.pausedHosts.size
  const adopted=resultNew(state,eligible,stats,now)
+ const tracks=tested.filter(t=>t.q.row.audioEdition)
+ if(tracks.length)stats.audioEditions={tested:tracks.length,added:tracks.filter(t=>adopted.has(t.q.ep.url)).length}
  stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
  closePilots(state,stats,tested,adopted,now)
  if(job.pairs||shared.length)rememberPairs(state,job.pairs?found.pool:shared,tested,adopted,stats)
+ if(job.pairs&&found.focusIds&&stats.pairSearch){
+  const checks=tested.filter(t=>found.focusIds.has(t.q.x.id))
+  stats.pairSearch.focusTested=checks.length
+  stats.pairSearch.focusAdded=checks.filter(t=>adopted.has(t.q.ep.url)).length
+ }
  if(stats.sharedQueue)stats.sharedQueue.added=attemptedBatch.filter(t=>t.q.group==='pair'&&adopted.has(t.q.ep.url)).length
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))

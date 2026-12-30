@@ -1,3 +1,5 @@
+import {identifySeason} from './season-backfill.mjs'
+import {movieTrack,audioIdentity,confirmedTrack,audioLead} from './audio-editions.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fetchFeed} from './feeds.mjs'
 import {sameSeasonEdition} from './discovery.mjs'
@@ -19,14 +21,17 @@ const names=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>
 // https://mujiziyuan02.com/help . Do not infer the visitor's location.
 // Preserve these streams, but prioritize a second, independently tested
 // option outside this directory. Keep conventional counts comparable.
-const restricted=l=>l.provider==='212'
+// The operator for line 1 also excludes Europe and the US at
+// https://bfzy1.tv/index.php/help.html?home= . Neither is a reliable
+// second choice for visitors abroad. Keep the original routes in place.
+const restricted=l=>l.provider==='212'||l.provider==='1'
 export function routeNeed(f,e){
  const all=readyRoutes(e,f)
  if(!all.length)return ''
  if(all.length===1)return restricted(all[0])?'regional':'single'
  if(!all.some(restricted))return ''
  const other=readyRoutes({lines:e.lines.filter(l=>!restricted(l))},f)
- return other.length===1?'secondOutside':''
+ return other.length===0?'regional':other.length===1?'secondOutside':''
 }
 export function reachTotals(s){
  const totals={movies:[0,0,0],overseas:[0,0,0]}
@@ -65,11 +70,22 @@ function animatedFeature(f,row){
   !/特别篇|特辑|加更|彩蛋|合集|幕后|精编|特典/.test(row.episodes[0].title)&&
   !!f.doubanId&&f.doubanId===row.subjectId&&sameCredits(f,{...row,kind:f.kind})
 }
+// Some season-one listings only use the series title. Accept omission
+// of that single suffix on a complete, consecutively numbered season
+// with an exact type, year, subject and two shared cast credits.
+function firstSeason(f,row){
+ if(!f?.doubanId||row?.subjectId!==f.doubanId||f.kind!=='剧集'||row.kind!==f.kind||row.year!==f.year||
+   !(f.episodeCount>=2&&f.episodeCount<=200))return false
+ const season=identifySeason(f.title)
+ return season?.number===1&&season.key===norm(row.title)&&!identifySeason(row.title)&&
+   sameCredits(f,{...row,title:f.title})
+}
 function match(f,row){
  if(!f||row.year!==f.year||excluded(row)||paidRelease(row))return false
  if(row.kind!==f.kind)return animatedFeature(f,row)
  if(f.doubanId&&row.subjectId){
   if(row.subjectId!==f.doubanId)return false
+  if(row.seasonSize!==undefined)return row.seasonSize===f.episodeCount&&firstSeason(f,row)
   return fits(row,target(f),f.kind==='剧集')||sameSeasonEdition(row,target(f))
  }
  return sameCredits(f,row)
@@ -86,7 +102,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return !!q.row?.audioEdition||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -111,6 +127,7 @@ export function admitPair(f,entry,q,r,prior){
     id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||!samePart(f,entry,q.ep,q.row.subjectId)||
     !match(f,{...q.row,episodes:[q.ep]})||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
     !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
+ if(f.kind==='电影'&&(!audioIdentity(f,q.row,q.ep,q.num)||q.row.audioEdition&&!confirmedTrack(f,entry,q,r,prior)))return false
  if((f.kind!==q.row.kind||doublePart(q.ep))&&
     (q.group!=='pair'||!Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<3600||r.duration<3600||
      Math.abs(prior-r.duration)>Math.max(120,prior*.05)))return false
@@ -159,14 +176,27 @@ function standbySlot(state,idx,f,ep,num,now){
 }
 // Store only the matching public identity, never an entire provider response.
 export function pairRows(state,idx,num,row,now,at=now){
+ if(row?.episodes?.length===2&&['电影','动漫'].includes(row.kind)){
+  row=movieTrack(idx.byId.get(row.subjectId),row,num)
+  if(!row)return []
+ }
  if(!ordinary.has(num)||!Array.isArray(row.episodes)||!row.episodes.length||row.episodes.length>400||
     row.kind==='电影'&&row.episodes.length!==1||!Number.isFinite(at)||at>now||at<now-36*hour)return []
+ const hint=idx.byId.get(row.subjectId)
+ if(row.seasonSize===undefined&&firstSeason(hint,row)){
+  if(row.episodes.length!==hint.episodeCount||row.episodes.some((e,i)=>e.key!==String(i+1)||
+    !mainPart(row,e,now)||!episodeEligible(hint,e))||new Set(row.episodes.map(e=>e.url)).size!==hint.episodeCount)return []
+  row={...row,seasonSize:hint.episodeCount}
+ }
  const f=select(idx,row)
  if(!f)return []
  const slim=Object.fromEntries(['title','year','kind','area','subjectId','externalId','genres','actors','alias'].filter(k=>typeof row[k]==='string').map(k=>[k,row[k]]))
  if(Object.values(slim).some(x=>x.length>1600))return []
+ if(row.audioEdition)slim.audioEdition=row.audioEdition
+ if(row.seasonSize!==undefined)slim.seasonSize=row.seasonSize
  const out=[]
  for(const ep of row.episodes){
+  if(f.kind==='电影'&&!audioIdentity(f,slim,ep,num))continue
   const slot=standbySlot(state,idx,f,ep,num,now)
   if(!slot||!mainPart(row,ep,now)||!samePart(f,slot,ep,row.subjectId))continue
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
@@ -202,6 +232,44 @@ export function pairWindow(state,idx,counts=[30,50,5]){
    state[keys[i]]=f.id
   }
  }}
+}
+// Reserve a few extra queries for series where a single directory call
+// can reach many seasons. This is separate from the fair rotation. Do not
+// spend these slots on episodes already queued, or on a recent repeat.
+function seriesWindow(state,idx,rotation,found,now){
+ const terms=new Set(rotation.map(lookupTerm)),present=new Set([...found.values()].map(routeID))
+ const budget=Math.min(8,Math.max(0,96-terms.size))
+ const recent=new Map(Object.entries(state.pairSearched||{}).filter(([hash,at])=>
+  /^[0-9a-f]{64}$/.test(hash)&&Number.isSafeInteger(at)&&at>now-6*hour&&at<=now))
+ const groups=new Map(),movies=[]
+ for(const f of idx.ready.values()){
+  if(f.kind==='电影'&&audioLead(f.doubanId)&&idx.byId.get(f.doubanId)===f&&
+    !terms.has(f.title)&&!present.has(f.doubanId+'|1')&&!recent.has(digest(f.title))&&
+    readyRoutes(state.items[f.id][0],f).length===1)movies.push(target(f))
+  if(f.kind!=='剧集'||!f.doubanId||idx.byId.get(f.doubanId)!==f)continue
+  const x=target(f),term=lookupTerm(x)
+  if(terms.has(term)||norm(term).length<2||term.length>90||recent.has(digest(term)))continue
+  const gap=state.items[f.id].filter(e=>!present.has(x.id+'|'+e.key)&&single(state,f,e,now)&&
+   readyRoutes(e,f).length===1).length
+  if(!gap)continue
+  const g=groups.get(term)||{term,need:0,best:0,ids:[]}
+  g.need+=gap;g.ids.push(x.id)
+  if(gap>g.best){g.x=x;g.best=gap}
+  groups.set(term,g)
+ }
+ const extra=[...groups.values()].filter(g=>g.need>=8)
+  .sort((a,b)=>b.need-a.need||b.best-a.best||a.x.id.localeCompare(b.x.id)).slice(0,budget)
+ const ordered=rotation.slice()
+ const filmPicks=movies.sort((a,b)=>Number(audioLead(b.id,251))-Number(audioLead(a.id,251))||
+  a.id.localeCompare(b.id)).slice(0,Math.max(0,Math.min(8,96-terms.size-extra.length)))
+ ordered.splice(6,0,...filmPicks,...extra.map(g=>g.x))
+ return {ordered,filmPicks:filmPicks.length,ids:new Set(extra.flatMap(g=>g.ids)),size:extra.length,need:extra.reduce((n,g)=>n+g.need,0),
+  commit(done){
+   // Only record successful catalog responses. The normal rotation above
+   // remains free to retry earlier. Store neither raw queries nor links.
+   for(const term of done)recent.set(digest(term),now)
+   state.pairSearched=Object.fromEntries([...recent].sort((a,b)=>b[1]-a[1]).slice(0,1000))
+  }}
 }
 function weight(state,q,idx){
  const f=idx.ready.get(q.x.film.id)
@@ -271,9 +339,17 @@ function interleave(candidates,limit,occupied){
 // Use time left after all main checks, including rescues. Estimate from
 // the measured throughput of this runner. A slow or blocked origin is
 // never retried just to fill a quota. Reserve time for final validation.
-export function remainingPairs(pool,pending,review,paused,results,elapsed,remaining){
- const count=results.filter(r=>r?.error!=='deferred'&&r?.ok).length
- const limit=Math.min(168,Math.floor((remaining-60000)/Math.max(1450,elapsed/Math.max(1,count))))
+export function remainingPairs(pool,pending,review,paused,results,elapsed,remaining,extended=false){
+ const attempts=results.filter(r=>r&&r.error!=='deferred')
+ const count=attempts.filter(r=>r.ok).length
+ const speed=elapsed/Math.max(1,count)
+ const base=Math.min(168,Math.floor((remaining-60000)/Math.max(1450,speed)))
+ // On a fast, healthy pairing pass allow extra *distinct* episodes. Keep
+ // three minutes for primary checks and final validation. Do not expand
+ // on an outage or on a mixed discovery run.
+ const boost=extended&&count>=180&&count>=attempts.length*.70?
+  Math.min(360,Math.floor((remaining-180000)/Math.max(1550,Math.ceil(speed*112/100)))):0
+ const limit=Math.max(base,boost)
  if(count<12||elapsed<=0||!Number.isFinite(limit)||limit<1)return []
  const existing=new Set(review.map(t=>id(t.film)+'|'+t.ep.key))
  const available=pool.filter(q=>!existing.has(routeID(q))&&!paused.has(new URL(q.ep.url).hostname))
@@ -310,10 +386,11 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  const {idx,found,keep}=collect(s,now),done=new Set()
  const cached=new Set([...found.values()].map(routeID)).size
  const window=pairWindow(s,idx,cached>=520?[26,18,4]:[36,48,6])
- const groups=[...new Set(window.ordered.map(lookupTerm))].filter(t=>norm(t).length>=1&&t.length<=90)
- stats.backupPlanned=window.ordered.length
- stats.pendingTV=window.ordered.filter(t=>t.tv).length
- stats.pendingMovies=window.ordered.length-stats.pendingTV
+ const focus=seriesWindow(s,idx,window.ordered,found,now)
+ const groups=[...new Set(focus.ordered.map(lookupTerm))].filter(t=>norm(t).length>=1&&t.length<=90)
+ stats.backupPlanned=focus.ordered.length
+ stats.pendingTV=focus.ordered.filter(t=>t.tv).length
+ stats.pendingMovies=focus.ordered.length-stats.pendingTV
  stats.sources={}
  const cooldown=s.pairCooldown??={}
  const active=sites.filter(p=>!(cooldown[p.line]>now&&cooldown[p.line]<=now+24*hour))
@@ -346,13 +423,16 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
   stats.feedErrors+=m.errors
  }))
  window.commit(done)
- stats.backupSearches=window.ordered.filter(q=>done.has(lookupTerm(q))).length
+ focus.commit(done)
+ stats.backupSearches=focus.ordered.filter(q=>done.has(lookupTerm(q))).length
  stats.backlogScanned=stats.backupSearches
  stats.queriesSaved=stats.backupSearches-done.size
  const pool=[...found.values()]
- const pilot=job.pilots?await pilotSearch(s,window.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000}):[]
- stats.pairSearch={cached,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length}
- return {pool,pilot}
+ const pilot=job.pilots?await pilotSearch(s,focus.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000,ordinary:new Set(pool.map(routeID))}):[]
+ stats.pairSearch={cached,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length,
+  focusTerms:focus.size,focusGaps:focus.need,filmPicks:focus.filmPicks,
+  focusFound:new Set([...pool,...pilot].filter(q=>focus.ids.has(q.x.id)).map(routeID)).size}
+ return {pool,pilot,focusIds:focus.ids}
 }
 export function rememberPairs(s,pool,tested,adopted,stats){
  const performance=s.pairPerformance??={},bySite=stats.pairResults={}
@@ -384,6 +464,11 @@ export function rememberPairs(s,pool,tested,adopted,stats){
  const pending=pool.filter(q=>!tried.has(q.ep.url)&&!done.has(routeID(q)))
  const leaders=selectPairs(pending,1200)
  const urls=new Set(leaders.map(q=>q.ep.url))
- s.pairQueue=[...leaders,...pending.filter(q=>!urls.has(q.ep.url))].slice(0,1600)
+ const waiting=pending.filter(q=>!urls.has(q.ep.url))
+ // Distribute the remaining space among seasons too, so one large feed
+ // cannot occupy every retry slot with the same few episodes.
+ const next=selectPairs(waiting,1600-leaders.length)
+ for(const q of next)urls.add(q.ep.url)
+ s.pairQueue=[...leaders,...next,...waiting.filter(q=>!urls.has(q.ep.url))].slice(0,1600)
  stats.pairSearch.retained=s.pairQueue.length
 }

@@ -375,3 +375,209 @@ test('Original checks are bounded, skip recent and held hosts and never send a r
  const a=list()
  assert.equal(new Set(a.map(t=>t.l.url)).size,a.length)
 })
+
+test('Extra series lookups group seasons, preserve the normal cursors and exclude covered and recently queried shows',async()=>{
+ const state=initial(68,10)
+ const shows=state.catalog.films.filter(f=>f.kind==='剧集')
+ const seasons=shows.slice(-2)
+ for(const [i,f] of seasons.entries())f.title='隔岸花开 第'+(i?'二':'一')+'季'
+ const fetcher=async(p,{query})=>state.catalog.films.filter(f=>f.title===query||
+  query==='隔岸花开'&&seasons.includes(f)).map(f=>makeRow(state,f,p))
+ const original=structuredClone(state)
+ const {stats,pool,focusIds}=await run(state,undefined,{fetcher,sites:[sites[0]]})
+ assert.equal(stats.pendingMovies,36)
+ assert.equal(stats.pendingTV,56)
+ assert.equal(stats.pairSearch.focusTerms,8)
+ assert.equal(stats.pairSearch.focusGaps,90)
+ assert.equal(stats.pairSearch.focusFound,90)
+ assert(seasons.every(f=>focusIds.has(f.doubanId)))
+ assert.equal(state.pairShowAfter,shows[47].id)
+ assert.equal(stats.sources[8].requests,92)
+ assert(Object.keys(state.pairSearched).every(k=>/^[a-f0-9]{64}$/.test(k)))
+ const again={...structuredClone(original),pairSearched:state.pairSearched}
+ const second=await run(again,undefined,{fetcher,sites:[sites[0]]},now+hour)
+ assert(![...second.focusIds].some(id=>focusIds.has(id)))
+ assert.equal(second.stats.pendingMovies,36)
+ assert.equal(again.pairShowAfter,state.pairShowAfter)
+ original.pairQueue=pool.filter(q=>seasons.some(f=>q.x.id===f.doubanId))
+ const cached=await run(structuredClone(original),undefined,{fetcher,sites:[sites[0]]},now+7*hour)
+ assert(seasons.every(f=>!cached.focusIds.has(f.doubanId)))
+ const later=await run({...original,pairQueue:[],pairSearched:state.pairSearched},undefined,
+  {fetcher,sites:[sites[0]]},now+7*hour)
+ assert(seasons.every(f=>later.focusIds.has(f.doubanId)))
+})
+
+test('Unanswered catalog requests never occupy the recent series history',async()=>{
+ const state=initial(51,9)
+ const miss=async()=>{throw Object.assign(new Error('Unreachable'),{httpStatus:403})}
+ const result=await run(state,undefined,{fetcher:miss,sites:[sites[0]]})
+ assert.equal(result.stats.backupSearches,0)
+ assert.equal(result.stats.pairSearch.focusTerms,3)
+ assert.deepEqual(state.pairSearched,{})
+ assert.equal(state.pairShowAfter,undefined)
+})
+
+test('Extra capacity expands only for fast successful pairing runs and preserves a primary reserve',async()=>{
+ const {pool}=await run(initial(10,65))
+ const measure=(n,failures,elapsed,left,ext=true)=>remainingPairs(pool,[],[],new Set(),[
+  ...Array(n).fill(good),...Array(failures).fill({error:'hlsError'}),...Array(60).fill({error:'deferred'})
+ ],elapsed,left,ext)
+ assert.equal(measure(220,0,320000,930000,false).length,168)
+ assert.equal(measure(179,0,300000,930000).length,168)
+ assert.equal(measure(320,180,320000,930000).length,168)
+ assert.equal(measure(220,0,550000,670000).length,175)
+ assert.equal(measure(200,0,300000,50000).length,0)
+ const extra=measure(350,20,370000,930000)
+ assert.equal(extra.length,360)
+ assert.equal(new Set(extra.map(q=>q.x.id+'|'+q.ep.key)).size,360)
+})
+
+test('An original/dub feature pair is a single verified candidate, never two episodes',async()=>{
+ const {movieTrack,audioIdentity,confirmedTrack}=await import('./audio-editions.mjs')
+ const {trialRows}=await import('./standby.mjs')
+ const s=initial(1),f=s.catalog.films[0],entry=s.items[f.id][0],l=entry.lines[0]
+ f.genres='动画,剧情'
+ const p={line:13},site={line:251}
+ const row={...makeRow(s,f,p),kind:'动漫',genres:'动画',episodes:[
+  {title:'HD中文版',key:'hd中文版',url:'https://play.ly166.com:65/other/dub/index.m3u8'},
+  {title:'HD原声版',key:'hd原声版',url:'https://play.ly166.com:65/other/main/index.m3u8'}]}
+ const fetcher=async(p,{query})=>query===f.title?[row]:[]
+ const {pool}=await run(s,undefined,{sites:[p],fetcher})
+ assert.equal(pool.length,1)
+ const q=pool[0]
+ assert.equal(q.ep.key,'1')
+ assert.equal(q.ep.url,row.episodes[1].url)
+ assert.equal(q.row.audioEdition.kind,'动漫')
+ assert.equal(q.row.episodes,undefined)
+ assert.equal(referenceChecks(s,pool).length,1)
+ assert.equal(cachedPairs({...s,pairQueue:pool},now).length,1)
+ assert(admitPair(f,entry,q,good,5650))
+ assert(!admitPair(f,entry,q,good,undefined))
+ assert(!admitPair(f,entry,q,good,6500))
+ assert(!confirmedTrack(f,entry,q,{...good,overlay:true},5650))
+ assert(!confirmedTrack(f,entry,q,{...good,frameChecks:2},5650))
+ const [dub,voice]=row.episodes
+ assert(!audioIdentity(f,q.row,{...q.ep,url:dub.url},13))
+ assert(!audioIdentity(f,{...q.row,audioEdition:undefined},q.ep,13))
+ for(const wrong of [
+  {...row,episodes:[voice,voice]},{...row,episodes:[dub,voice,voice]},
+  {...row,episodes:[dub,{...voice,url:dub.url}]},{...row,episodes:[{...dub,title:'预告'},voice]},
+  {...row,year:'2018'},{...row,title:'同名续作'},{...row,kind:'剧集'},{...row,actors:'演员甲,未知'},
+  {...row,subjectId:''},{...row,subjectId:f.doubanId+'1'},{...row,episodes:[dub,{...voice,key:'2'}]}
+ ])assert.equal(movieTrack(f,wrong,p.line),undefined)
+ const english={...row,kind:'电影',episodes:['英语','国语'].map((title,i)=>({
+  key:title,title,url:'https://svip11.czzyplay.com/test/'+i+'/index.m3u8'}))}
+ assert(!movieTrack({...f,area:'日本'},english,251))
+ assert(!movieTrack(f,{...english,area:'英国的另一个地名'},251))
+ const [trial]=trialRows(s,f,site,english,now,new Set())
+ assert.equal(trial.ep.url,english.episodes[0].url)
+ assert.equal(referenceChecks(s,[trial]).length,1)
+ const stats={added:0,episodes:0,upgraded:0,newLines:0}
+ assert.equal(resultNew(s,[{q:trial,r:good}],stats,now).size,0)
+ s.timings[digest(l.url)]=6700
+ assert.equal(resultNew(s,[{q:trial,r:good}],stats,now).size,0)
+ s.timings[digest(l.url)]=5650
+ assert.equal(resultNew(s,[{q:trial,r:good}],stats,now).size,1)
+ assert.equal(s.items[f.id].length,1)
+ assert.equal(s.items[f.id][0].lines.length,2)
+ assert.equal(stats.episodes,0)
+})
+
+test('Do not spend new overseas trials on a region-restricted directory or count it as an unrestricted backup',async()=>{
+ const {routeNeed,reachTotals}=await import('./pairing.mjs')
+ const s=initial(1,2),f=s.catalog.films[1],ep=s.items[f.id][0]
+ const original=ep.lines[0]
+ const restricted={state:'ok',provider:'1',url:'https://v.fengbao14.com/limited/1/index.m3u8'}
+ ep.lines.push(restricted)
+ assert.equal(routeNeed(f,ep),'secondOutside')
+ assert.deepEqual(reachTotals(s).overseas,[0,1,0])
+ ep.lines=[restricted,{provider:'212',state:'ok',url:'https://mujizybf08.com/limited/2/index.m3u8'}]
+ assert.equal(routeNeed(f,ep),'regional')
+ ep.lines.push(original)
+ assert.equal(routeNeed(f,ep),'secondOutside')
+ ep.lines.push({...original,provider:'22',url:'https://'+hosts[22]+'/spare/1/index.m3u8'})
+ assert.equal(routeNeed(f,ep),'')
+ assert.deepEqual(reachTotals(s).overseas,[0,0,1])
+ const stats={},visited=new Set()
+ await pilotSearch(s,[{film:{id:f.id}}],now,stats,{fetcher:async p=>{visited.add(p.line);return []},wait:async()=>{}})
+ assert(!visited.has(1)&&visited.has(251))
+ assert(stats.pilots[1].regional&&stats.pilots[1].paused)
+})
+
+test('Proven pilots search missing episodes first and rotate only after a response',async()=>{
+ const {missingPilotQueries}=await import('./standby.mjs')
+ const s=initial(5,9),films=s.catalog.films
+ const queries=films.map(f=>[f.title,new Map([[f.doubanId,f]])])
+ const occupied=films[1],wanted=films[3]
+ const ordinary=new Set(s.items[occupied.id].map(e=>occupied.doubanId+'|'+e.key))
+ const first=missingPilotQueries(s,queries,ordinary,now)
+ assert.equal(first.planned,9)
+ assert(!first.queries.slice(0,first.planned).some(([t])=>t===occupied.title))
+ assert(first.queries.slice(0,first.planned).some(([t])=>t===wanted.title))
+ assert.equal(first.queries.length,10)
+ first.record(wanted.title);first.save()
+ assert.deepEqual(Object.keys(s.pilotTopics),[digest(wanted.title)])
+ const next=missingPilotQueries(s,queries,ordinary,now+hour)
+ assert.equal(next.planned,8)
+ assert(!next.queries.slice(0,next.planned).some(([t])=>t===wanted.title))
+ assert.equal(missingPilotQueries(s,queries,ordinary,now+5*hour).planned,9)
+ const never=s.catalog.films[0]
+ never.doubanId=films[2].doubanId
+ const after=missingPilotQueries(s,queries,ordinary,now+5*hour)
+ assert(!after.queries.slice(0,after.planned).some(([,rows])=>rows.has(never.doubanId)))
+})
+
+test('Unmatched pilot leads must still meet identity and playback requirements',async()=>{
+ const s=initial(4,5),f=s.catalog.films[1],stats={}
+ f.doubanId='27059183'
+ s.pilotHealth={'251':{proven:true,misses:0,adopted:4,tested:4,until:0}}
+ const opts={large:true,ordinary:new Set(),wait:async()=>{},fetcher:async(p,{query})=>{
+  if(p.line!==251||query!==f.title)return []
+  const row=makeRow(s,f,{line:8})
+  for(const ep of row.episodes)ep.url=ep.url.replace(hosts[8],p.hosts[0])
+  return [{...row,year:'2014'},{...row,subjectId:'9999999'},row]
+ }}
+ const result=await pilotSearch(s,[],now,stats,opts)
+ assert.equal(stats.pilots[251].focusPlanned,1)
+ assert.equal(stats.pilots[251].unserved,5)
+ assert.equal(result.length,5)
+ assert(result.every(q=>q.x.id===f.doubanId&&q.row.year===f.year))
+ assert.equal(s.items[f.id][0].lines.length,1)
+ assert.equal((await pilotSearch(s,[],now+hour,{},opts)).length,0)
+})
+
+test('Provider telemetry contains fixed stage counts only',async()=>{
+ const {mediaFailureStages}=await import('./run.mjs')
+ const ts=['251','251','1','22','8','__proto__','8','8','8'].map(provider=>({provider}))
+ const reports=['segment-missing','segment-missing','manifest-format','stream-server','__proto__',
+  'manifest-missing','https://invalid.example/','segment-transport',null].map(mediaStage=>({ok:false,error:'hlsError',mediaStage}))
+ reports[7].error='accessDenied'
+ assert.deepEqual(mediaFailureStages(ts,reports),{'251':{'segment-missing':2},'1':{'manifest-format':1},'22':{'stream-server':1}})
+})
+
+test('Omitted first-season suffix requires exact identity, cast and every part, including after a cache restore',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ const s=initial(1,7),f=s.catalog.films[1]
+ f.title='远方风景 第一季'
+ assert.equal(lookupTerm({...f,tv:true}),'远方风景')
+ assert.equal(lookupTerm({title:'仁医 完结篇',tv:true}),'仁医')
+ assert.equal(lookupTerm({title:'仁医 完结篇',tv:false}),'仁医 完结篇')
+ const row={...makeRow(s,f,sites[0]),title:'远方风景'}
+ const probe=async r=>run(s,undefined,{sites:[sites[0]],fetcher:async()=>[r]})
+ const {pool}=await probe(row)
+ assert.equal(pool.length,7)
+ assert(pool.every(q=>q.row.seasonSize===7))
+ assert.equal(cachedPairs({...s,pairQueue:pool},now).length,7)
+ const ep=s.items[f.id][0]
+ assert(admitPair(f,ep,pool[0],good))
+ assert(!admitPair(f,ep,{...pool[0],row:{...pool[0].row,seasonSize:8}},good))
+ assert(!admitPair({...f,episodeCount:8},ep,pool[0],good))
+ for(const wrong of [
+  {...row,year:'2018'},{...row,subjectId:''},{...row,actors:'演员甲,未知'},
+  {...row,title:'远方风景 第二季'},{...row,title:'远方风景 特别篇'},
+  {...row,episodes:row.episodes.slice(1)},{...row,episodes:row.episodes.toReversed()},
+  {...row,episodes:row.episodes.map(e=>({...e,url:row.episodes[0].url}))}
+ ])assert.equal((await probe(wrong)).pool.length,0)
+ f.title='远方风景 第二季'
+ assert.equal((await probe(row)).pool.length,0)
+})

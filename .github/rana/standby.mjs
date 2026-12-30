@@ -1,4 +1,5 @@
-import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm} from './rules.mjs'
+import {movieTrack,audioIdentity,complementarySubjects} from './audio-editions.mjs'
+import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm,episodeEligible} from './rules.mjs'
 import {readyRoutes,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
 import {identifySeason} from './season-backfill.mjs'
 import {overseas} from './series-priority.mjs'
@@ -38,7 +39,11 @@ export function priorityWindow(state,byId,now,large,accelerate=false){
   }
  }}
 }
-export const lookupTerm=x=>x.tv&&identifySeason(x.title)?.name||x.title
+export const lookupTerm=x=>{
+ if(!x.tv)return x.title
+ const base=identifySeason(x.title)?.name||x.title.replace(/\s+(?:完结篇|完結篇)$/u,'')
+ return norm(base).length>=2?base:x.title
+}
 export function screenedStandby(f,ep,q,report){
  if(!isStandbyProvider(q.num))return true
  if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
@@ -47,11 +52,16 @@ export function screenedStandby(f,ep,q,report){
  const ready=readyRoutes(ep,f)
  if(ready.length!==1||!distinctOrigin(ready[0],{provider:q.num,url:q.ep.url})||
   new URL(ready[0].url).pathname===new URL(q.ep.url).pathname)return false
+ if(f.kind==='电影'&&!audioIdentity(f,q.row,q.ep,q.num))return false
  if(report===undefined)return true
  return report?.ok&&report.overlay===false&&Number.isInteger(report.frameChecks)&&report.frameChecks>=(f.kind==='电影'||ep.key==='1'?3:2)&&
   report.width>=640&&report.height>=360
 }
 export function trialRows(state,f,p,row,now,seen){
+ if(f?.kind==='电影'&&row?.episodes?.length===2){
+  row=movieTrack(f,row,p.line)
+  if(!row)return []
+ }
  if(!f||!eligible(state,f,now)||row.subjectId!==f.doubanId||row.year!==f.year||
     row.kind!==f.kind||excluded(row)||paidRelease(row)||!acceptable(row,p.line)||
     !fits(row,target(f),f.kind==='剧集'))return []
@@ -69,9 +79,45 @@ export function trialRows(state,f,p,row,now,seen){
  return found
 }
 
+// Reuse the catalog's own bounded pilot budget. Prefer recently unmatched
+// targets and rotate past a completed lookup for four hours. An exact
+// subject may be searched again by the normal rotation.
+export function missingPilotQueries(state,queries,ordinary,now){
+ const stamps=new Map(Object.entries(state.pilotTopics||{}).filter(([id,at])=>
+  /^[0-9a-f]{64}$/.test(id)&&Number.isSafeInteger(at)&&at>now-4*hour&&at<=now))
+ const present=new Set(queries.flatMap(([,m])=>[...m.keys()]))
+ const counts=new Map()
+ for(const f of state.catalog.films)if(f.doubanId)counts.set(f.doubanId,(counts.get(f.doubanId)||0)+1)
+ const best=new Map()
+ for(const f of state.catalog.films){
+  if(counts.get(f.doubanId)!==1||!eligible(state,f,now)||state.catalog.cinema?.retry?.[f.id]||
+    !complementarySubjects.has(f.doubanId)&&!present.has(f.doubanId))continue
+  const term=lookupTerm(target(f))
+  if(norm(term).length<2||term.length>90||stamps.has(digest(term)))continue
+  const gap=state.items[f.id].filter(e=>mainPart(f,e,now)&&episodeEligible(f,e)&&readyRoutes(e,f).length===1&&
+   !ordinary.has(f.doubanId+'|'+e.key)).length
+  if(!gap)continue
+  const g=best.get(term)||{term,rows:new Map(),n:0,priority:0}
+  g.n+=gap
+  g.rows.set(f.doubanId,f)
+  const known=complementarySubjects.has(f.doubanId)
+  g.priority=Math.max(g.priority,known?(f.kind==='电影'?4:3):(f.kind==='电影'?2:1))
+  best.set(term,g)
+ }
+ const ranked=[...best.values()].sort((a,b)=>b.priority-a.priority||b.n-a.n||a.term.localeCompare(b.term))
+ const films=ranked.filter(g=>g.priority===4||g.priority===2)
+ const shows=ranked.filter(g=>g.priority===3||g.priority===1)
+ const front=[...films.slice(0,5),...shows.slice(0,5),...films.slice(5,8),...shows.slice(5,8)]
+ const focus=new Set(front.map(g=>g.term))
+ const order=front.map(g=>[g.term,g.rows])
+ order.push(...queries.filter(([term])=>!focus.has(term)))
+ return {queries:order,planned:front.length,
+  record(term){stamps.set(digest(term),now)},
+  save(){state.pilotTopics=Object.fromEntries([...stamps].sort((a,b)=>b[1]-a[1]).slice(0,512))}}
+}
 // Test a small number of new hosts in isolation. Unverified addresses are
 // neither written to the public catalog nor mixed into the normal queue.
-export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=false,deadline=Infinity}){
+export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=false,deadline=Infinity,ordinary=null}){
  const known=new Map(state.catalog.films.map(f=>[f.id,f]))
  const first=standbyProviders.flatMap(p=>p.checks||[]).flatMap(id=>state.catalog.films.filter(f=>f.doubanId===id))
  const films=[...first,...targets.map(x=>known.get(x.film?.id))].filter(f=>f&&eligible(state,f,now))
@@ -92,6 +138,9 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
  for(const p of order){
   const last=health[p.line]||{}
   const metrics=stats.pilots[p.line]={requests:0,responses:0,matches:0,tests:0,adopted:0}
+  // The operator of this catalog explicitly excludes the US and Europe.
+  // Leave existing entries untouched and spend trial slots elsewhere.
+  if(p.line===1){metrics.paused=true;metrics.regional=true;continue}
   // Run 52796656166 tested two playlists before the validated segment
   // redirect was present. Its only failures were two hlsError results.
   // Expire only this one transport hold, once. Keep all URL holds, rate
@@ -113,6 +162,15 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
    queries.sort((a,b)=>rank(a)-rank(b))
   }
   else if(queries.length)queries.push(...queries.splice(0,Math.abs(p.line-101)%queries.length))
+  // The secondary catalog is most useful on parts where no regular
+  // directory has supplied a candidate. Hints contain only public
+  // identifiers. Always re-fetch the row and use the normal gates.
+  let selection
+  if(large&&p.line===251&&last.proven&&ordinary){
+   selection=missingPilotQueries(state,queries,ordinary,now)
+   queries.splice(0,queries.length,...selection.queries)
+   metrics.focusPlanned=selection.planned
+  }
   for(const [query,match] of queries.slice(0,large&&last.proven?(sustained?24:16):large?8:4)){
    if(candidates.length>=cap||Date.now()>deadline)break
    if(metrics.requests)await wait(850)
@@ -120,10 +178,12 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
    try{
     const rows=await fetcher(p,{mode:'search',query,timeoutMs:5500})
     metrics.responses++
+    if(selection)selection.record(query)
     for(const row of rows){
      const f=match.get(row.subjectId)
      if(!f)continue
      const parts=trialRows(state,f,p,row,now,seen)
+     if(selection)parts.sort((a,b)=>Number(ordinary.has(partID(a)))-Number(ordinary.has(partID(b))))
      metrics.matches+=parts.length
      for(const q of parts){
       if(candidates.length===cap||!last.proven&&candidates.some(t=>t.x.id===q.x.id))break
@@ -135,6 +195,10 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
     if([401,403,418,429].includes(error.httpStatus)){metrics.denied=true;break}
     if(metrics.requests-metrics.responses>=2)break
    }
+  }
+  if(selection){
+   selection.save()
+   metrics.unserved=candidates.filter(q=>!ordinary.has(partID(q))).length
   }
   batches.push(...candidates)
   if(metrics.denied||metrics.requests&&!metrics.responses)health[p.line]={...last,until:now+24*hour}
