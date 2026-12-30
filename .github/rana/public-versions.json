@@ -109,7 +109,21 @@
         "ed6eaa296006fc3c0230e95fd6af69455239c7cb0d4c6bdda84522543ab64074"
       ]
     ],
-    "seconds": 1425
+    "seconds": 1425,
+    "standby": {
+      "provider": "archive",
+      "url": "https://archive.org/download/youtube-MEOZkf4imaM/MEOZkf4imaM.webm",
+      "hash": "863e311e17c1cdc73a0b3a5738bcd759166d4acfa1b2ae224433d516d658ed0f",
+      "width": 3840,
+      "height": 1634,
+      "bytes": 867497732,
+      "hosts": [
+        "dn710006.ca.archive.org",
+        "dn800201.us.archive.org"
+      ],
+      "credit": " 备用版本来自 Internet Archive，MrKlay。沿用上述影片署名和相同方式共享说明。 https://archive.org/details/youtube-MEOZkf4imaM",
+      "identity": "982c1427e2a43907d2469f2d995e4a29fef6b3715b7e8924c89b36eaa1423d03"
+    }
   },
   "bc54a6d243f221805bb2": {
     "identity": "2c28642b6751326aadfbef79cfb05754486e2ee542c3c906ca022b21a59d784a",
@@ -123,7 +137,21 @@
         "8b7de400b7b3e877756569ebc52f4e2c815c75d505794c8457d84aac35f18a9a"
       ]
     ],
-    "seconds": 263
+    "seconds": 263,
+    "standby": {
+      "provider": "archive",
+      "url": "https://archive.org/download/Sol-Levante-Netflix-HDR10/Sol%20Levante%20%28Short%202020%29%20Netflix%204K%20HDR10%20-%20x265.mp4",
+      "hash": "6899524dbef75b72772bf64cf73ee86c16731ada877a00c7abfbbf1d457af6de",
+      "width": 854,
+      "height": 480,
+      "bytes": 24369273,
+      "hosts": [
+        "dn721902.ca.archive.org",
+        "dn800302.us.archive.org"
+      ],
+      "credit": " 备用版本来自 Internet Archive，Netflix。低带宽转码，原作授权及署名同上。 https://archive.org/details/Sol-Levante-Netflix-HDR10",
+      "identity": "8be06b6690f784c14fd9c1b4e415af1ef4b60914de0e3f096eabfcaf86f66773"
+    }
   },
   "2396e8f3d4abe104777a": {
     "identity": "d61b19582a5b31f351fbacc9ded86370ddb17065c68017f598fafea9ff7d0ae0",

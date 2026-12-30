@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {archivePolicy} from './browser.mjs'
 import {fileURLToPath} from 'node:url'
 import {readBase,validate} from './state.mjs'
 import {publicAlternates,reviewedFile,reviewedFilm,mediaOK,orderLines,summarize} from './rules.mjs'
@@ -35,13 +36,15 @@ test('Open films require exact file and credit identities, primary and alternate
   const es=s.items[film.id],ep=es[0]
   assert(reviewedFilm(film,es))
   const [main,backup]=readyRoutes(ep,film)
-  assert.equal(backup.provider,'commons')
-  assert.equal(main.provider,'0')
-  assert.equal(orderLines([...ep.lines].reverse())[0].provider,'0')
+  const archive=publicAlternates.get(film.id).provider==='archive'
+  assert.equal(backup.provider,archive?'archive':'commons')
+  assert(archive?['commons','commons-hd'].includes(main.provider):main.provider==='0')
+  assert(orderLines([...ep.lines].reverse())[0].provider!==backup.provider)
+  if(archive)assert(film.credit.includes('https://archive.org/details/'))
   assert(film.credit.includes('https://commons.wikimedia.org/wiki/File:'))
   assert(!reviewedFilm({...film,credit:'other'},es))
   assert(!mediaOK(backup.url+'?x=1',backup.provider))
-  assert(!mediaOK(backup.url.replace('upload.wikimedia.org','unknown.invalid'),backup.provider))
+  assert(!mediaOK(backup.url.replace(new URL(backup.url).host,'unknown.invalid'),backup.provider))
   assert(!mediaOK(backup.url,'0'))
  }
  validate(source,source)
@@ -66,4 +69,22 @@ test('No public credit alteration on deferral and no addition to a renamed or mi
  assert.deepEqual(s,original)
  for(const f of s.catalog.films)f.title+='错版'
  assert(!openSelection(s,now).length)
+})
+
+test('Archive delivery is confined to the reviewed edition on its exact nodes',()=>{
+ const pins=[...publicAlternates.values()].filter(p=>p.provider==='archive')
+ assert.equal(pins.length,2)
+ for(const p of pins){
+  const guard=archivePolicy(p)
+  assert(guard?.allows(p.url))
+  const node=p.url.replace('archive.org/download/',p.hosts[0]+'/0/items/')
+  assert(guard.allows(node))
+  assert(!guard.allows(node+'?x=1'))
+  assert(!guard.allows(node.replace('/items/','/other/')))
+  assert(!guard.allows(node.replace(p.hosts[0],'dn000000.us.archive.org')))
+  assert(!guard.allows(pins.find(v=>v!==p).url))
+  assert(!archivePolicy({...p,provider:'commons'}))
+  assert(!archivePolicy({...p,url:node}))
+  assert(!mediaOK(node,'archive'))
+ }
 })

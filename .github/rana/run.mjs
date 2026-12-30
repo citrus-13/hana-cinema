@@ -262,7 +262,7 @@ export function resultNew(state,tests,metrics,now){
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
   if(f&&!episodeEligible(f,ep))continue
-  const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
+  const prior=reference&&state.timings[digest(reference.url)]||entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
   if(row.kind==='综艺'&&(r?.duration<900||f&&!sameNumbering(state.items[f.id],ep)))continue
   if(row.kind==='剧集'){
@@ -310,6 +310,35 @@ export function resultNew(state,tests,metrics,now){
  }
  attach(state.catalog)
  return adopted
+}
+// Spare capacity only. Recheck a stale primary before a new candidate
+// is compared to it. Do not retry paused origins or change the current
+// route on a one-off timeout. These are not new-route successes.
+export function primaryChecks(state,eligible,now,remaining,skip,paused){
+ const capacity=Math.min(160,Math.floor((remaining-70000)/2150))
+ if(!Number.isFinite(capacity)||capacity<=0)return []
+ const allowed=new Set(providers.map(p=>String(p.line)))
+ const byFilm=new Map(state.catalog.films.map(f=>[f.id,f]))
+ const out=[],usage=new Map(),seen=new Set(skip)
+ for(const {q} of eligible){
+  if(out.length>=capacity)break
+  if(q.group!=='pair'&&q.group!=='standby')continue
+  const film=byFilm.get(q.x.film?.id)
+  if(!film||film.credit||excluded(film)||paidRelease(film)||!(film.kind==='电影'||overseas(film)))continue
+  const ep=state.items[film.id]?.find(e=>e.key===q.ep.key)
+  if(!ep||!mainPart(film,ep,now)||!episodeEligible(film,ep))continue
+  const routes=readyRoutes(ep,film)
+  const l=routes[0]
+  if(routes.length!==1||!l||!allowed.has(l.provider)||!mediaOK(l.url,l.provider)||
+     !distinctOrigin(l,{url:q.ep.url,provider:q.num})||seen.has(l.url)||
+     !(l.checkedAt>0&&l.checkedAt<=now-day)||paused.has(new URL(l.url).hostname)||
+     state.misses?.[digest(l.url)]||state.probeRetry?.[digest(l.url)]>now)continue
+  const n=usage.get(l.provider)||0
+  if(n>=64)continue
+  usage.set(l.provider,n+1)
+  seen.add(l.url);out.push({film,ep,l})
+ }
+ return out
 }
 export function newTarget(q){
  const premiere=!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
@@ -439,8 +468,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...batch.candidates)
  targets.push(...more.slice(batch.reviews.length),...more.slice(0,batch.reviews.length))
  results.push(...fresh,...moreReports.slice(0,batch.reviews.length))
- if(!job.dry)pause.save()
- stats.coolingOrigins=pause.pausedHosts.size
+
  if(job.pairs)stats.newLines+=stats.openReleases.added
  stats.deferred=results.filter(r=>r.error==='deferred').length
  stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
@@ -466,6 +494,19 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const saved=new Set(eligible.map(t=>t.q.ep.url))
  stats.rescued=spares.filter(q=>saved.has(q.ep.url)&&!firstGood.has(q.x.id+'|'+q.ep.key)).length
  stats.cleanTests=eligible.filter(t=>!t.r.adSignals&&t.r.width>=1920&&t.r.height>=700).length
+ const originals=job.pairs?primaryChecks(state,eligible,now,deadline-Date.now(),
+  [...targets,...controls].map(t=>t.url),pause.pausedHosts):[]
+ if(originals.length){
+  const primary=await run(originals.map(t=>({url:t.l.url,provider:t.l.provider})),options)
+  if(primary.length!==originals.length)throw Error('Incomplete primary playback reports')
+  const verified=originals.map((t,i)=>({...t,r:primary[i]})).filter(t=>
+   checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&
+   (coveredParts(t.ep).length<2||t.r.duration>=3600))
+  stats.primary={checked:primary.filter(r=>r.error!=='deferred').length,confirmed:verified.length,errors:playbackFailures(primary)}
+  resultExisting(state,verified,stats,now)
+ }
+ if(!job.dry)pause.save()
+ stats.coolingOrigins=pause.pausedHosts.size
  const adopted=resultNew(state,eligible,stats,now)
  stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
  closePilots(state,stats,tested,adopted,now)
@@ -503,6 +544,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
    '### 采集情况','',gaps,'',
    '仅单线的电影 '+stats.pairBefore.movies[1]+' → '+stats.pairAfter.movies[1]+' 部，海外剧 '+stats.pairBefore.overseas[1]+' → '+stats.pairAfter.overseas[1]+' 集。双线路按不同来源和不同播放域名逐集计算。','',
    '仅来源 212 的电影 '+stats.reachBefore.movies[0]+' → '+stats.reachAfter.movies[0]+' 部，海外剧 '+stats.reachBefore.overseas[0]+' → '+stats.reachAfter.overseas[0]+' 集。该来源公开说明存在地区限制。','',
+   ...(stats.primary?['补线前复测既有主线路 '+stats.primary.checked+' 条，通过 '+stats.primary.confirmed+' 条。单次失败保留原线路，交给常规复查。','']:[]),
    ...(stats.openReleases?.planned?['公开授权电影另测 '+stats.openReleases.planned+' 部，主备均通过并增加备线 '+stats.openReleases.added+' 部。','']:[]),
    '本轮同时试播峰值 '+(stats.activity.peak||0)+'，同一来源峰值 '+(stats.activity.perProviderPeak||0)+'。','',
    ...(stats.controlTests?['近期可播对照通过 '+stats.controlPassed+' / '+stats.controlTests+'，不计入补库数。','']:[]),

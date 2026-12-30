@@ -208,8 +208,15 @@ function weight(state,q,idx){
  const other=state.items[f.id].some(e=>readyRoutes(e,f).some(l=>l.provider===String(q.num)))
  const p=state.pairPerformance?.[q.num]
  const rate=(Number(p?.saved||0)+3)/(Number(p?.tried||0)+6)
- const quality=(Number(p?.clear||0)+1)/(Number(p?.saved||0)+2)
- return Math.round(rate*60+quality*10)+(other?16:0)+(q.row.subjectId&&f.doubanId?12:0)+(pairBinding(q.ep.url)?5:0)
+ // Only apply a strong picture preference with enough successful
+ // playback evidence. Keep untested sites eligible and penalize outages.
+ const count=Number(p?.saved||0)
+ const confidence=Math.min(1,count/12)*Math.min(1,Math.max(0,(rate-.55)*4))
+ const quality=(Number(p?.clear||0)+1)/(count+2)
+ const quiet=(Number(p?.quiet??p?.clear??0)+1)/(count+2)
+ const ultra=(Number(p?.ultra||0)+1)/(count+2)
+ const bonus=confidence*(quality*20+quiet*12+ultra*9)
+ return Math.round(rate*72+bonus)+(other?10:0)+(q.row.subjectId&&f.doubanId?12:0)+(pairBinding(q.ep.url)?5:0)
 }
 export function selectPairs(candidates,limit,occupied=[]){
  if(limit<=0)return []
@@ -352,11 +359,15 @@ export function rememberPairs(s,pool,tested,adopted,stats){
  const tried=new Set(),done=new Set()
  for(const {q,r} of tested){
   if(q.group!=='pair'&&q.group!=='standby')continue
-  const m=bySite[q.num]??={tried:0,saved:0,clear:0,overlays:0,errors:{}}
+  const m=bySite[q.num]??={tried:0,saved:0,clear:0,quiet:0,ultra:0,overlays:0,errors:{}}
   m.tried++
   if(adopted.has(q.ep.url)){
    m.saved++;done.add(routeID(q))
-   if(r?.adSignals===0&&r?.overlay===false&&r.width>=1920&&r.height>=700)m.clear++
+   if(r?.adSignals===0&&r?.overlay===false){
+    m.quiet++
+    if(r.width>=1920&&r.height>=700)m.clear++
+    if(r.width>=3840&&r.height>=1500)m.ultra++
+   }
   }
   if(r?.overlay)m.overlays++
   if(!adopted.has(q.ep.url)){
@@ -367,7 +378,8 @@ export function rememberPairs(s,pool,tested,adopted,stats){
  }
  for(const [id,m] of Object.entries(bySite)){
   const prev=performance[id]||{saved:0,tried:0},keep=Math.min(.75,120/Math.max(1,prev.tried))
-  performance[id]={clear:m.clear+Math.round((prev.clear||0)*keep),saved:m.saved+Math.round(prev.saved*keep),tried:m.tried+Math.round(prev.tried*keep)}
+  performance[id]={quiet:m.quiet+Math.round((prev.quiet??prev.clear??0)*keep),ultra:m.ultra+Math.round((prev.ultra||0)*keep),
+   clear:m.clear+Math.round((prev.clear||0)*keep),saved:m.saved+Math.round(prev.saved*keep),tried:m.tried+Math.round(prev.tried*keep)}
  }
  const pending=pool.filter(q=>!tried.has(q.ep.url)&&!done.has(routeID(q)))
  const leaders=selectPairs(pending,1200)

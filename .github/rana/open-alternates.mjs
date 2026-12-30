@@ -35,11 +35,16 @@ export async function checkOpenAlternates(state,now,run,options){
    b.width!==other.width||b.height!==other.height?'dimensions':b.overlay!==false||b.frameChecks!==3||b.adSignals!==0?'screen':''
   if(reason){
    stats.errors[reason]=(stats.errors[reason]||0)+1
+   const detail=a?.ok?b?.error:a?.error
+   if(['blockedRequest','mediaNetwork','mediaDecode','unsupportedMedia','timeout','screenUnavailable','overlay'].includes(detail)){
+    const errors=stats.failureTypes??={}
+    errors[detail]=(errors[detail]||0)+1
+   }
    state.openRetry??={}
    state.openRetry[other.hash]=now+([a,b].some(r=>r?.error==='screenUnavailable')?3:24)*3600000
    continue
   }
-  const line={provider:other.provider,label:'维基共享资源',url:other.url,state:'ok',ms:Math.round(b.ms),
+  const line={provider:other.provider,label:other.provider==='archive'?'Internet Archive':'维基共享资源',url:other.url,state:'ok',ms:Math.round(b.ms),
    checkedAt:now,width:b.width,height:b.height,bitrate:Math.round(8*other.bytes/b.duration),sizeBytes:other.bytes,adSignals:0}
   const merged=orderLines([...ep.lines,line])
   const credit=film.credit+other.credit

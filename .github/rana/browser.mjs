@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import { createInspector, inspectCandidate } from './overlay.mjs'
 import { identifyBreaks } from './quality.mjs'
+import { publicAlternates, reviewedFile } from './rules.mjs'
 
 const require = createRequire(import.meta.url)
 const extraPorts = new Map([['play.ly166.com','65'],['kkzycdn.com','65'],['hnts.ymuuy.com','65'],['c.baisiweiting.com','18443']])
@@ -44,6 +45,19 @@ export function createRequestPolicy(allowedHosts = []) {
     hosts: [...hosts], allows,
     cspSources: [...hosts].flatMap(host => [`https://${host}`, ...(extraPorts.has(host) ? [`https://${host}:${extraPorts.get(host)}`] : [])]).join(' '),
   }
+}
+
+// Do not allow arbitrary archive files, redirects or API calls on a CDN.
+// Only an exact, pinned open movie and the same file on checked delivery
+// nodes can be loaded. This scope is not shared with any HLS provider.
+export function archivePolicy(target) {
+  if (target?.provider !== 'archive') return null
+  const pin = publicAlternates.get(reviewedFile(target.url)?.id)
+  if (pin?.provider !== 'archive' || pin.url !== target.url) return null
+  const path = new URL(pin.url).pathname.replace('/download/', '/0/items/')
+  const policy = createRequestPolicy(['archive.org', ...pin.hosts])
+  const exact = new Set([pin.url, ...pin.hosts.map(host => 'https://' + host + path)])
+  return { ...policy, allows: url => exact.has(url) && policy.allows(url) }
 }
 
 export async function installRequestGuard(session, policy, onBlocked = () => {}) {
@@ -101,8 +115,9 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
   video.defaultMuted = true
   video.playsInline = true
   video.preload = 'auto'
-  video.width = 640
-  video.height = 360
+  const publicFile = provider === 'archive' && samples === 3
+  video.width = publicFile ? 1280 : 640
+  video.height = publicFile ? 720 : 360
   document.body.append(video)
   let hls, done = false, firstPlaying = 0, adSignals = 0, bitrate = 0, frameHandle
   let frames = 0, frameTime = 0, initialTime, target, previous = 0, seeked = false
@@ -137,8 +152,9 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
       const q = video.getVideoPlaybackQuality?.()
       return q ? Math.max(0, q.totalVideoFrames - q.droppedVideoFrames) : 0
     }
-    const poll = setInterval(() => {
-      if (done || video.paused || video.seeking || !video.videoWidth || !video.videoHeight) return
+    let reading = false
+    const poll = setInterval(async () => {
+      if (reading || done || video.paused || video.seeking || !video.videoWidth || !video.videoHeight) return
       initialTime ??= video.currentTime
       const count = decodedFrames()
       if (target === undefined && count > 1 && video.currentTime > initialTime + 0.6) {
@@ -153,16 +169,26 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
         && count > previous + 1 && (!hasFrameCallbacks || frameTime > target + 0.3)) {
         if (positions.length) {
           try {
-            const canvas = document.createElement('canvas')
-            const h = Math.floor(video.videoHeight * .23)
-            canvas.width = Math.min(video.videoWidth, 1600)
-            const band = Math.min(400, Math.round(h * canvas.width / video.videoWidth))
-            if (!band) throw Error('Empty picture')
-            canvas.height = samples === 8 ? band * 2 : band
-            const ctx = canvas.getContext('2d')
-            ctx.drawImage(video, 0, 0, video.videoWidth, h, 0, 0, canvas.width, band)
-            if (samples === 8) ctx.drawImage(video, 0, video.videoHeight - h, video.videoWidth, h, 0, band, canvas.width, band)
-            bands.push(canvas.toDataURL('image/jpeg', .9).split(',')[1])
+            if (publicFile) {
+              // Check the actual visible player in the isolated QA page.
+              // Only the runner sees these pixels. Do not retain images.
+              reading = true
+              await window.ranaCheckPicture()
+              reading = false
+              if (done) return
+              bands.push(null)
+            } else {
+              const canvas = document.createElement('canvas')
+              const h = Math.floor(video.videoHeight * .23)
+              canvas.width = Math.min(video.videoWidth, 1600)
+              const band = Math.min(400, Math.round(h * canvas.width / video.videoWidth))
+              if (!band) throw Error('Empty picture')
+              canvas.height = samples === 8 ? band * 2 : band
+              const ctx = canvas.getContext('2d')
+              ctx.drawImage(video, 0, 0, video.videoWidth, h, 0, 0, canvas.width, band)
+              if (samples === 8) ctx.drawImage(video, 0, video.videoHeight - h, video.videoWidth, h, 0, band, canvas.width, band)
+              bands.push(canvas.toDataURL('image/jpeg', .9).split(',')[1])
+            }
             if (bands.length < positions.length) {
               previous = count
               seeked = false
@@ -246,8 +272,10 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
 async function probeOne(browser, target, policy, bundle, timeout) {
   let context, disposeGuard, deadline, blocked = false
   try {
+    const archive = target.provider === 'archive' && target.samples === 3
+    const pictures = []
     context = await browser.newContext({ acceptDownloads: false, ignoreHTTPSErrors: false,
-      serviceWorkers: 'block', permissions: [], viewport: { width: 640, height: 360 } })
+      serviceWorkers: 'block', permissions: [], viewport: archive ? { width: 1296, height: 736 } : { width: 640, height: 360 } })
     context.setDefaultTimeout(5000)
     const page = await context.newPage()
     context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}) })
@@ -260,6 +288,22 @@ async function probeOne(browser, target, policy, bundle, timeout) {
         || fragments.some(f => !f || ![f.cc, f.start, f.duration].every(Number.isFinite) || f.start < 0 || f.duration <= 0)) throw new Error('invalidQualityInput')
       return identifyBreaks(provider, fragments).length
     })
+    if (archive) {
+      await page.exposeFunction('ranaCheckPicture', async () => {
+        if (pictures.length >= 3) throw Error('Unexpected image')
+        const clip = await page.locator('video').evaluate(v => {
+          const box = v.getBoundingClientRect()
+          const scale = Math.min(box.width / v.videoWidth, box.height / v.videoHeight)
+          const w = v.videoWidth * scale, h = v.videoHeight * scale
+          return { x: Math.ceil(box.x + (box.width - w) / 2), y: Math.ceil(box.y + (box.height - h) / 2),
+            width: Math.floor(w), height: Math.floor(.23 * h) }
+        })
+        if (!(clip.width >= 640 && clip.height >= 72 && clip.x >= 0 && clip.y >= 0 &&
+          clip.x + clip.width <= 1296 && clip.y + clip.height <= 736)) throw Error('Missing picture')
+        const image = await page.screenshot({ type: 'jpeg', quality: 90, clip, timeout: 3500 })
+        pictures.push(image.toString('base64'))
+      })
+    }
     const nonce = randomBytes(18).toString('base64')
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; connect-src ${policy.cspSources}; media-src blob: ${policy.cspSources}; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
     await page.setContent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>Playback verification</title><body></body>`, { waitUntil: 'domcontentloaded', timeout: 5000 })
@@ -274,6 +318,7 @@ async function probeOne(browser, target, policy, bundle, timeout) {
       new Promise(resolve => { deadline = setTimeout(() => resolve(fail('timeout')), timeout + 2500) }),
     ])
     if (blocked) return fail('blockedRequest')
+    if (archive && result?.ok) result.bands = pictures
     if (!result || ![result.width, result.height, result.adSignals, result.bitrate, result.ms, result.duration].every(Number.isFinite)
       || result.ok && (!result.width || !result.height || result.duration <= 0)) return fail('invalidProbeResult')
     return result
@@ -328,7 +373,8 @@ export async function probeBatch(targets, { parallel = 3, activity = {}, pausedH
   catch { return targets.map(() => fail('invalidAllowlist')) }
   const results = targets.map(() => fail('invalidTarget'))
   const queue = targets.map((target, index) => ({ target, index })).filter(({ target }) => target
-    && policy.allows(target.url) && ['string', 'number'].includes(typeof target.provider) && String(target.provider).length <= 80)
+    && (target.provider === 'archive' ? !!archivePolicy(target) : policy.allows(target.url))
+    && ['string', 'number'].includes(typeof target.provider) && String(target.provider).length <= 80)
   if (!queue.length) return results
   const chrome = await executable(chromePath)
   if (!chrome) { for (const { index } of queue) results[index] = fail('chromeUnavailable'); return results }
@@ -357,7 +403,7 @@ export async function probeBatch(targets, { parallel = 3, activity = {}, pausedH
         results[index]=fail('deferred')
         return
       }
-      const result=await probeOne(browser,{url:target.url,provider:target.provider,samples},scopes.get(String(target.provider))||policy,bundle,allowance)
+      const result=await probeOne(browser,{url:target.url,provider:target.provider,samples},archivePolicy(target)||scopes.get(String(target.provider))||policy,bundle,allowance)
       results[index]=await inspectCandidate(result,samples,reader)
       return results[index]
     },activity,pausedHosts)

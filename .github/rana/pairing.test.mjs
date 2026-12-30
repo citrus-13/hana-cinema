@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import {admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs} from './pairing.mjs'
-import {maintenanceMode,newTarget,resultNew,mediaPauses,resultExisting} from './run.mjs'
+import {maintenanceMode,primaryChecks,newTarget,resultNew,mediaPauses,resultExisting} from './run.mjs'
 import {charts,digest,plan,mediaOK,segmentHosts,allowedHosts} from './rules.mjs'
 import {playQueue,createRequestPolicy} from './browser.mjs'
 import {searchCursors} from './state.mjs'
@@ -339,4 +339,39 @@ test('A verified redirect is scoped to one directory. Other holds and the two-it
  assert(!allowedHosts.includes('ts1s.yhzyv.com'))
  assert(segmentHosts[19].includes('ts1s.yhzyv.com'))
  assert(!mediaOK('https://ts1s.yhzyv.com/test/index.m3u8',19))
+})
+
+test('Comparable start and seek results favour a clean HD candidate without masking persistent failures',async()=>{
+ const s=initial(1,4)
+ const pick=async()=>selectPairs((await run(s)).pool,1)[0].num
+ s.pairPerformance={'8':{tried:100,saved:97,clear:0,quiet:0},'22':{tried:100,saved:90,clear:80,quiet:90}}
+ assert.equal(await pick(),22)
+ s.pairPerformance['22']={tried:100,saved:39,clear:39,quiet:39}
+ assert.equal(await pick(),8)
+ s.pairPerformance['22']={tried:2,saved:2,clear:2,quiet:2}
+ assert.equal(await pick(),8)
+ s.pairPerformance={'8':{tried:60,saved:58,clear:56,quiet:58},'22':{tried:60,saved:58,clear:56,quiet:58,ultra:54}}
+ assert.equal(await pick(),22)
+ const state={},stats={pairSearch:{}}
+ const q=(await run(s)).pool[0]
+ rememberPairs(state,[],[{q,r:{...good,width:3840,height:1608}}],new Set([q.ep.url]),stats)
+ assert.deepEqual(state.pairPerformance[q.num],{tried:1,saved:1,quiet:1,clear:1,ultra:1})
+})
+test('Original checks are bounded, skip recent and held hosts and never send a regional source to the worker',async()=>{
+ const s=initial(1,96)
+ const {pool}=await run(s)
+ const old=s.items[s.catalog.films[1].id]
+ for(const e of Object.values(s.items).flat())e.lines[0].checkedAt=now-72*hour
+ const list=(limit=900000,skip=[],paused=[])=>primaryChecks(s,selectedTests(pool),now,limit,skip,new Set(paused))
+ assert.equal(list().length,64)
+ assert.equal(list(60000).length,0)
+ assert.equal(list(74300).length,2)
+ assert.equal(list(900000,[],[hosts[23]]).length,0)
+ old[0].lines[0].checkedAt=now
+ old[1].lines[0].provider='212'
+ assert(!list().some(t=>t.ep===old[0]||t.ep===old[1]))
+ const skip=list().map(t=>t.l.url)
+ assert(!list(900000,skip).some(t=>skip.includes(t.l.url)))
+ const a=list()
+ assert.equal(new Set(a.map(t=>t.l.url)).size,a.length)
 })

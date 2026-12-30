@@ -39,7 +39,11 @@ export const publicAlternates=new Map()
 for(const [id,pin] of Object.entries(publicEditions)){
  const other=pin.standby
  if(!other)continue
- if(other.provider!=='commons'||!/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[A-Za-z0-9_!.%-]+\.webm$/.test(other.url)||
+ const commons=other.provider==='commons'&&/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[A-Za-z0-9_!.%-]+\.webm$/.test(other.url)
+ const archive=other.provider==='archive'&&/^https:\/\/archive\.org\/download\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9%._-]+\.(?:mp4|webm)$/.test(other.url)&&
+  new URL(other.url).href===other.url&&!/%(?!20|28|29)/i.test(other.url)&&
+  Array.isArray(other.hosts)&&other.hosts.length>=1&&other.hosts.length<=3&&other.hosts.every(h=>/^dn[0-9]{6}\.(?:us|ca)\.archive\.org$/.test(h))
+ if(!(commons||archive)||
     digest(other.url)!==other.hash||reviewedMedia.has(other.hash)||!Number.isSafeInteger(other.bytes)||other.bytes<=0)throw Error('invalid open release')
  publicAlternates.set(id,{...other,seconds:pin.seconds})
  reviewedMedia.set(other.hash,{id,provider:other.provider,seconds:pin.seconds,secondary:true})
