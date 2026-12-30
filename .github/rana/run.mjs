@@ -141,6 +141,42 @@ export function regular(state,job,now){
  const extra=pairRechecks(scheduled,extras.filter(t=>t.age>=20*3600000),budget)
  return [...scheduled,...pending,...extra,...retries.slice(0,15),...untested.slice(0,12)]
 }
+// A fill pass otherwise tests almost exclusively gaps and broken links.
+// Check one previously healthy line per ordinary provider without touching
+// the recheck queue or counting controls as new links or recovery evidence.
+export function fillControls(state,review,now){
+ const chosen=new Map(),skip=new Set(review.map(t=>t.l.url))
+ const active=new Set(providers.map(p=>String(p.line)))
+ for(const film of state.catalog.films){
+  if(film.credit||!film.verified||excluded(film)||paidRelease(film)||state.catalog.cinema?.retry?.[film.id])continue
+  for(const ep of state.items[film.id]){
+   if(!episodeEligible(film,ep)||!mainPart(film,ep,now)||paidRelease(ep))continue
+   for(const l of readyRoutes(ep,film)){
+    if(!active.has(l.provider)||!Number.isFinite(l.checkedAt)||l.checkedAt>now||now-l.checkedAt>7*day||
+      l.checkedAt<=(chosen.get(l.provider)?.checkedAt||0)||skip.has(l.url)||
+      !mediaOK(l.url,l.provider)||state.misses[digest(l.url)])continue
+    chosen.set(l.provider,l)
+   }
+  }
+ }
+ return [...chosen.values()].map(l=>({url:l.url,provider:l.provider,priority:-2}))
+}
+export function checkAvailability(reviewed,controls){
+ const tested=controls.filter(r=>r?.error!=='deferred')
+ const good=tested.filter(r=>r?.ok).length
+ if(tested.length>=4&&good*4<tested.length)throw Error('Playback controls unavailable, last publication retained')
+ if(reviewed.length>=5&&!good&&!reviewed.some(t=>t.r?.ok))throw Error('Playback checks unavailable, last publication retained')
+}
+const knownFailures=new Set(['blockedRequest','browserUnavailable','chromeUnavailable','invalidAllowlist','invalidTarget','hlsError','probeError','screenUnavailable','seekFailed','seekUnavailable','timeout','unsupportedMedia','browserProbeFailed','mediaNetwork','mediaDecode','qualityCheckFailed','playbackBlocked','playbackFailed'])
+export function playbackFailures(results){
+ const out={}
+ for(const r of results){
+  if(r.ok||r.error==='deferred')continue
+  const reason=knownFailures.has(r.error)?r.error:'other'
+  out[reason]=(out[reason]||0)+1
+ }
+ return out
+}
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
  const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
@@ -310,14 +346,19 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.backupTests=review.filter(t=>t.backup).length+pending.filter(q=>classify(q).tier===1).length
  stats.firstSourceTests=targets.filter(t=>t.priority<=0).length
  stats.featureTests=targets.filter(t=>t.priority===-1).length
- const schedule=targets.map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
+ const controls=job.fill?fillControls(state,review,now):[]
+ const schedule=[...targets,...controls].map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const options={parallel:3,timeout:16000,allowedHosts,deadline}
  const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
- if(reports.length!==targets.length)throw Error('Incomplete playback reports')
+ if(reports.length!==schedule.length)throw Error('Incomplete playback reports')
  const results=[]
  for(const [j,t] of schedule.entries())results[t.i]=reports[j]
 
+ const controlReports=results.splice(targets.length)
+ stats.controlTests=controlReports.filter(r=>r.error!=='deferred').length
+ stats.controlPassed=controlReports.filter(r=>r.ok).length
+ stats.controlErrors=playbackFailures(controlReports)
  const firstPass=pending.map((q,i)=>({q,r:results[review.length+i]}))
  const spares=alternatives(state,firstPass.filter(t=>t.r?.error!=='deferred'),now,job.dry||Date.now()>=deadline?0:job.daily||job.fill?20:12)
  stats.alternativeTests=spares.length
@@ -330,10 +371,11 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.deferred=results.filter(r=>r.error==='deferred').length
  stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
+ stats.probeErrors=playbackFailures(results)
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length)throw Error('All metadata requests failed, last publication retained')
  const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
- if(reviewed.length>=5&&!reviewed.some(t=>t.r?.ok))throw Error('Playback checks unavailable, last publication retained')
+ checkAvailability(reviewed,controlReports)
  resultExisting(state,reviewed,stats,now)
  const tested=pending.map((q,i)=>({q,r:results[review.length+i]})).filter(t=>t.r?.error!=='deferred')
  stats.backupTests=reviewed.filter(t=>t.backup).length+tested.filter(t=>classify(t.q).tier===1).length
@@ -374,6 +416,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   const gaps=job.dry?'':('补库清单本轮检索 '+stats.backlogScanned+' 个条目。检索前待补剧季 '+stats.pendingTV+'，电影 '+stats.pendingMovies+'。')
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
    '### 采集情况','',gaps,'',
+   ...(stats.controlTests?['近期可播对照通过 '+stats.controlPassed+' / '+stats.controlTests+'，不计入补库数。','']:[]),
    '备线目标已查询 '+(stats.backupSearches||0)+' / '+(stats.backupPlanned||0)+' 个，实际检测 '+stats.backupTests+' 条，因时间不足延后 '+stats.deferred+' 条。','',
    ...Object.entries(stats.pilots||{}).map(([id,m])=>'候补来源 '+id+' · '+(m.paused?'暂停重试':'响应 '+m.responses+' / '+m.requests+'，匹配 '+m.matches+'，实测 '+m.tests+'，入库 '+m.adopted)),'',
    ...(stats.watch?['扩展榜单读取 '+stats.watch.pages+' 页，复核 '+stats.watch.lookups+' 部，确认 '+stats.watch.verified+' 部，含别名 '+stats.watch.aliases+' 部，找到 '+(stats.watch.candidates||0)+' 条新候选，资料读取异常 '+stats.watch.errors+' 次。','']:[]),

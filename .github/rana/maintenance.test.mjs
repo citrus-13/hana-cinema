@@ -4,7 +4,7 @@ import {charts,standbyProviders,allProviders,mediaOK,plan,digest} from './rules.
 import {discover,lookup} from './discovery.mjs'
 import {priorityWindow,screenedStandby,trialRows,pilotSearch,mergePilots,closePilots} from './standby.mjs'
 import {readyRoutes,chooseBackups,rememberFailures} from './coverage.mjs'
-import {resultNew} from './run.mjs'
+import {resultNew,fillControls,checkAvailability,playbackFailures} from './run.mjs'
 import {searchCursors} from './state.mjs'
 
 const now=Date.parse('2026-12-30T11:00:00Z')
@@ -116,4 +116,27 @@ test('A rejected runtime cools down, a deferred job stays eligible, a screen out
  rememberFailures(s,[],now+day+1)
  assert.equal(Object.keys(s.failedParts).length,0)
  assert.equal(Object.keys(s.probeRetry).length,0)
+})
+
+test('Fill controls prefer recent established sources and never retest the review sample',()=>{
+ const s=fixture(4),lines=s.catalog.films.map(f=>s.items[f.id][0].lines[0])
+ lines.forEach((l,i)=>{l.checkedAt=now-20+i})
+ lines[7].checkedAt=now+1
+ lines[6].state='bad'
+ s.misses[digest(lines[5].url)]={count:1,stamp:now-1}
+ lines[3].checkedAt=now-8*day
+ lines[1].provider='8'
+ lines[1].url=lines[1].url.replace('hd.kuktxu.com','bfikuncdn.com')
+ const controls=fillControls(s,[{l:lines[4]}],now)
+ assert.deepEqual(controls.map(c=>c.url).sort(),[lines[2].url,lines[1].url].sort())
+ assert(controls.every(c=>c.priority< -1))
+})
+test('Keep the last publication if playback fails across controls, ignore deferred reports',()=>{
+ const bad={ok:false,error:'hlsError'},deferred={ok:false,error:'deferred'}
+ const gap=Array(20).fill({r:bad})
+ assert.throws(()=>checkAvailability(gap,[]),/Playback checks unavailable/)
+ assert.throws(()=>checkAvailability(gap,[deferred]),/Playback checks unavailable/)
+ assert.throws(()=>checkAvailability([...gap,{r:good}],[good,bad,bad,bad,bad]),/Playback controls unavailable/)
+ assert.doesNotThrow(()=>checkAvailability(gap,[good,good,bad,bad,deferred]))
+ assert.deepEqual(playbackFailures([good,deferred,bad,bad,{error:'__proto__'},{error:'https://redacted.invalid'}]),{hlsError:2,other:2})
 })
