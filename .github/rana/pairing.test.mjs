@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
-import {admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs} from './pairing.mjs'
-import {maintenanceMode,resultNew,mediaPauses,resultExisting} from './run.mjs'
+import {admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs} from './pairing.mjs'
+import {maintenanceMode,newTarget,resultNew,mediaPauses,resultExisting} from './run.mjs'
 import {charts,digest,plan,mediaOK,segmentHosts,allowedHosts} from './rules.mjs'
 import {playQueue,createRequestPolicy} from './browser.mjs'
 import {searchCursors} from './state.mjs'
+import {pilotSearch,closePilots} from './standby.mjs'
 
 const now=Date.parse('2026-12-30T12:00:00Z')
 const hour=3600000
@@ -49,6 +50,8 @@ test('Every local hour has exactly one existing scheduled maintenance window and
  assert(plan('pairs',now).publish&&!plan('pairs',now).charts)
  for(const [delta,mode] of [[hour,'pairs'],[hour*3,'discover'],[-1,'discover']])assert.equal(maintenanceMode('rotate',{lastDiscoveryAt:now-delta},now),mode)
  assert.equal(maintenanceMode('rotate',{},now),'discover')
+ assert.equal(maintenanceMode('rotate',{lastRotation:'discover',lastDiscoveryAt:now-7*hour},now),'pairs')
+ assert.equal(maintenanceMode('rotate',{lastRotation:'pairs',lastDiscoveryAt:now-7*hour},now),'discover')
  for(const mode of ['check','daily','bootstrap','publish','fill','charts'])assert.equal(maintenanceMode(mode,{},now),mode)
 })
 test('One title search covers all eligible numbered episodes, no duplicates or third lines',async()=>{
@@ -214,4 +217,126 @@ test('A 120 minute remake cannot be attached to a 1994 animation with a copied s
  const movie={id:'25977027',year:'2016',tv:false}
  for(const minutes of [144,145,168])assert(expectedRuntime(movie,minutes*60,'1'))
  assert(!expectedRuntime(movie,110*60,'1'))
+})
+
+test('Spare runner time tests distinct unclaimed episodes without revisiting paused hosts',async()=>{
+ const s=initial(5,60), {pool}=await run(s)
+ const pending=selectPairs(pool,31), occupied=new Set(pending.map(q=>q.x.id+'|'+q.ep.key))
+ const q=pool.find(q=>q.x.tv&&!occupied.has(q.x.id+'|'+q.ep.key))
+ const review=[{film:s.catalog.films.find(f=>f.id===q.x.film.id),ep:q.ep}]
+ occupied.add(q.x.id+'|'+q.ep.key)
+ const more=(count,elapsed,left)=>remainingPairs(pool,pending,review,new Set([hosts[8]]),
+  [...Array(count).fill(good),...Array(100).fill({error:'deferred'})],elapsed,left)
+ assert.equal(more(8,40000,700000).length,0)
+ assert.equal(more(400,1000000,59000).length,0)
+ assert.equal(more(400,1000000,85000).length,10)
+ const extra=more(420,820000,530000)
+ assert.equal(extra.length,168)
+ for(const c of extra){
+  const k=c.x.id+'|'+c.ep.key
+  assert(!occupied.has(k));occupied.add(k)
+  assert.equal(c.num,22)
+ }
+})
+
+test('An animated movie requires its exact subject, kind history, two credits, edition and a measured runtime',async()=>{
+ const s=initial(1,2),f=s.catalog.films[0],entry=s.items[f.id][0],primary=entry.lines[0]
+ s.catalog.films=[f]
+ const animation=r=>({...r,kind:'动漫'})
+ assert.equal((await run(s,animation)).pool.length,0)
+ f.genres='冒险,动画,家庭'
+ const {pool}=await run(s,animation)
+ assert.equal(pool.length,2)
+ const q=pool[0]
+ assert.equal(q.row.kind,'动漫')
+ assert.equal(referenceChecks(s,pool).length,1)
+ assert.equal(referenceChecks(s,pool,0).length,0)
+ assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+ for(const change of [{year:'2024'},{actors:'演员甲,演员甲'},{title:'同年电影'},{subjectId:undefined},{kind:'剧集'},{kind:'纪录片'}]){
+  assert.equal((await run(s,r=>({...animation(r),...change}))).pool.length,0)
+ }
+ assert.equal((await run(s,r=>({...animation(r),episodes:[...r.episodes,r.episodes[0]]}))).pool.length,0)
+ assert.equal((await run(s,r=>({...animation(r),episodes:[{...r.episodes[0],title:'幕后特典'}]}))).pool.length,0)
+ s.timings[digest(primary.url)]=5700
+ assert.equal(referenceChecks(s,pool).length,0)
+ for(const t of [{...q,group:'standby'},{...q,row:{...q.row,actors:'演员甲'}},{...q,row:{...q.row,subjectId:'99999'}}]){
+  assert.equal(resultNew(s,[{q:t,r:good}],{},now).size,0)
+ }
+ for(const change of [{duration:3180},{duration:6100},{frameChecks:2},{overlay:true}]){
+  assert.equal(resultNew(s,[{q,r:{...good,...change}}],{},now).size,0)
+ }
+ assert.equal(resultNew(s,[{q,r:good}],{newLines:0,upgraded:0},now).size,1)
+ assert.equal(f.kind,'电影')
+ assert.equal(entry.lines.length,2)
+ assert.equal(s.items[f.id].length,1)
+})
+test('Double episodes keep the saved selector, require equal spans and cannot replace split or special episodes',async()=>{
+ for(const [key,title] of [['1-2','第01-02集'],['第2324集','第23-24集']]){
+  const s=initial(1,1),f=s.catalog.films[1],entry=s.items[f.id][0]
+  Object.assign(entry,{key,title})
+  const incoming=async change=>(await run(s,r=>({...r,episodes:r.episodes.map(e=>({...e,url:e.url.replace(key,'joint')})),...change}))).pool.filter(t=>t.x.tv)
+  const [q]=await incoming({})
+  assert(q,key)
+  assert.equal(newTarget(q).samples,3)
+  assert.equal((await incoming({subjectId:undefined})).length,0)
+  assert.equal((await incoming({episodes:[{...q.ep,title:'第23-25集'}]})).length,0)
+  assert.equal((await incoming({episodes:[{...q.ep,title:'特别篇'}]})).length,0)
+  assert.equal((await incoming({episodes:[{...q.ep,key:'1',title:'第01集'}]})).length,0)
+  assert.equal(resultNew(s,[{q,r:good}],{},now).size,0)
+  s.timings[digest(entry.lines[0].url)]=5700
+  for(const change of [{duration:3400},{duration:6100},{frameChecks:2}]){
+   assert.equal(resultNew(s,[{q,r:{...good,...change}}],{},now).size,0)
+  }
+  assert.equal(resultNew(s,[{q,r:good}],{newLines:0,upgraded:0},now).size,1)
+  assert.equal(entry.lines.length,2)
+  assert.equal(entry.key,key)
+  assert.equal(s.items[f.id].length,1)
+ }
+})
+
+test('A mixed refresh reads only current, matching spare candidates without changing search positions',async()=>{
+ const s=initial(2,8),{pool}=await run(s)
+ s.pairQueue=pool
+ const copy=structuredClone(s)
+ assert.equal(cachedPairs(s,now).length,pool.length)
+ assert.deepEqual(s,copy)
+ assert.equal(cachedPairs(s,now+37*hour).length,0)
+ const q=pool[0]
+ s.items[q.x.film.id][0].lines.push({provider:String(q.num),url:q.ep.url,state:'ok'})
+ const left=cachedPairs(s,now)
+ assert(left.length<pool.length)
+ assert(!left.some(t=>t.x.id===q.x.id&&t.ep.key===q.ep.key))
+ s.catalog.films[1].year='2023'
+ assert(!cachedPairs(s,now).some(t=>t.x.id===s.catalog.films[1].doubanId))
+})
+
+test('A verified redirect is scoped to one directory. Other holds and the two-item pilot gate remain effective',async()=>{
+ const at=Date.parse('2026-12-30T18:00:00Z')
+ const until=Date.parse('2026-12-31T16:55:46.914Z')
+ const s=initial(6,18)
+ const targets=s.catalog.films.map(f=>({film:{id:f.id}}))
+ const calls={large:true,wait:async()=>{},fetcher:async(p,{query})=>{
+  if(p.line!==19)return []
+  const f=s.catalog.films.find(f=>f.title===query)
+  return [makeRow(s,f,{line:8})].map(row=>({...row,episodes:row.episodes.map(e=>({...e,url:e.url.replace(hosts[8],p.hosts[0])}))}))
+ }}
+ const current={proven:false,misses:1,until}
+ s.pilotHealth={'19':{...current,until:until+1}}
+ assert.equal((await pilotSearch(s,targets,at,{},calls)).length,0)
+ s.pilotHealth={'19':{...current}}
+ s.mediaCooldown={'ts1.yhzybf.com':at+hour}
+ assert.equal((await pilotSearch(s,targets,at,{},calls)).length,0)
+ s.mediaCooldown={}
+ const stats={},small=await pilotSearch(s,targets,at,stats,calls)
+ assert(stats.pilots[19].redirectRecheck)
+ assert.equal(small.length,2)
+ assert.equal(s.pilotHealth[19].until,0)
+ closePilots(s,stats,small.map(q=>({q,r:good})),new Set(small.map(q=>q.ep.url)),at)
+ const large=await pilotSearch(s,targets,at+hour,{},calls)
+ assert.equal(large.length,48)
+ s.pilotHealth[19].adopted=1
+ assert.equal((await pilotSearch(s,targets,at+hour,{},calls)).length,24)
+ assert(!allowedHosts.includes('ts1s.yhzyv.com'))
+ assert(segmentHosts[19].includes('ts1s.yhzyv.com'))
+ assert(!mediaOK('https://ts1s.yhzyv.com/test/index.m3u8',19))
 })

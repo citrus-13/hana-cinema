@@ -1,7 +1,7 @@
 import {setTimeout as delay} from 'node:timers/promises'
 import {fetchFeed} from './feeds.mjs'
 import {sameSeasonEdition} from './discovery.mjs'
-import {readyRoutes,distinctOrigin,mainPart,paidRelease,compareParts,overlapsPair} from './coverage.mjs'
+import {readyRoutes,distinctOrigin,mainPart,paidRelease,compareParts,overlapsPair,coveredParts} from './coverage.mjs'
 import {providers,acceptable,mediaOK,digest,onHold,flagged,fits,episodeEligible,norm,pairBinding,pairMatches,episodeBinding} from './rules.mjs'
 import {lookupTerm,pilotSearch} from './standby.mjs'
 import {overseas} from './series-priority.mjs'
@@ -56,21 +56,64 @@ export function sameCredits(f,row){
  const credits=names(row.actors)
  return [...names(f.actors)].filter(a=>credits.has(a)).length>=2
 }
+// Some directories file feature animations under a different category.
+// Only an existing single, identified movie can use that row. Keep the
+// unmodified source category in the queue for the final identity check.
+function animatedFeature(f,row){
+ return f.kind==='电影'&&f.episodeCount===1&&/(?:动画|动漫)/u.test(f.genres||'')&&
+  row.kind==='动漫'&&row.episodes?.length===1&&row.episodes[0].key==='1'&&
+  !/特别篇|特辑|加更|彩蛋|合集|幕后|精编|特典/.test(row.episodes[0].title)&&
+  !!f.doubanId&&f.doubanId===row.subjectId&&sameCredits(f,{...row,kind:f.kind})
+}
 function match(f,row){
- if(!f||row.year!==f.year||row.kind!==f.kind||excluded(row)||paidRelease(row))return false
+ if(!f||row.year!==f.year||excluded(row)||paidRelease(row))return false
+ if(row.kind!==f.kind)return animatedFeature(f,row)
  if(f.doubanId&&row.subjectId){
   if(row.subjectId!==f.doubanId)return false
   return fits(row,target(f),f.kind==='剧集')||sameSeasonEdition(row,target(f))
  }
  return sameCredits(f,row)
 }
-export function admitPair(f,entry,q,r){
+function doublePart(ep){
+ const parts=coveredParts(ep)
+ return parts.length===2&&/^第0*\d{1,3}[-+至]0*\d{1,3}集$/.test(String(ep.title||'').normalize('NFKC').trim())&&
+  (ep.key!=='1-2'||/^第0?1[-+至]0?2集$/.test(ep.title))
+}
+function samePart(f,a,b,subjectId){
+ if(a.key!==b.key)return false
+ if(/^[1-9]\d{0,2}$/.test(a.key))return true
+ return f.kind==='剧集'&&!!f.doubanId&&subjectId===f.doubanId&&doublePart(a)&&doublePart(b)&&
+  coveredParts(a).join(',')===coveredParts(b).join(',')
+}
+export function needsReference(q){
+ return q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+}
+// On missing runtime, compare with the current primary by actual playback.
+// These are positive-only checks. A regional failure must not hurt it.
+export function referenceChecks(s,pending,limit=16){
+ const films=new Map(s.catalog.films.map(f=>[f.id,f]))
+ const out=[],seen=new Set()
+ for(const q of pending){
+  if(out.length>=limit)break
+  if(!needsReference(q))continue
+  const film=films.get(q.x.film?.id)
+  const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
+  const l=ep&&readyRoutes(ep,film)[0]
+  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=3600)continue
+  seen.add(l.url);out.push({film,ep,l,reference:true})
+ }
+ return out
+}
+export function admitPair(f,entry,q,r,prior){
  if(!f||!entry||!r?.ok||r?.overlay!==false||!Number.isInteger(r.frameChecks)||
-    r.frameChecks<(!q.x.tv||q.ep.key==='1'?3:2)||r.width<640||r.height<360||
+    r.frameChecks<(!q.x.tv||q.ep.key==='1'||doublePart(q.ep)?3:2)||r.width<640||r.height<360||
     !ordinary.has(q.num)||f.credit||!(f.kind==='电影'||overseas(f))||
-    id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||entry.key!==q.ep.key||
+    id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||!samePart(f,entry,q.ep,q.row.subjectId)||
     !match(f,{...q.row,episodes:[q.ep]})||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
     !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
+ if((f.kind!==q.row.kind||doublePart(q.ep))&&
+    (q.group!=='pair'||!Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<3600||r.duration<3600||
+     Math.abs(prior-r.duration)>Math.max(120,prior*.05)))return false
  if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
  return independent(f,entry,q.ep.url,q.num)
 }
@@ -101,7 +144,7 @@ function select(idx,row){
  return f
 }
 function standbySlot(state,idx,f,ep,num,now){
- if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!/^[1-9]\d{0,2}$/.test(ep.key)||
+ if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!(/^[1-9]\d{0,2}$/.test(ep.key)||doublePart(ep))||
     onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
  const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
  if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
@@ -125,7 +168,7 @@ export function pairRows(state,idx,num,row,now,at=now){
  const out=[]
  for(const ep of row.episodes){
   const slot=standbySlot(state,idx,f,ep,num,now)
-  if(!slot||!mainPart(row,ep,now))continue
+  if(!slot||!mainPart(row,ep,now)||!samePart(f,slot,ep,row.subjectId))continue
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
   if(!acceptable({...slim,episodes:[ep]},num))continue
   const part={key:ep.key,title:ep.title,url:ep.url}
@@ -218,6 +261,17 @@ function interleave(candidates,limit,occupied){
  for(const a of movies)choose(a)
  return out
 }
+// Use time left after all main checks, including rescues. Estimate from
+// the measured throughput of this runner. A slow or blocked origin is
+// never retried just to fill a quota. Reserve time for final validation.
+export function remainingPairs(pool,pending,review,paused,results,elapsed,remaining){
+ const count=results.filter(r=>r?.error!=='deferred'&&r?.ok).length
+ const limit=Math.min(168,Math.floor((remaining-60000)/Math.max(1450,elapsed/Math.max(1,count))))
+ if(count<12||elapsed<=0||!Number.isFinite(limit)||limit<1)return []
+ const existing=new Set(review.map(t=>id(t.film)+'|'+t.ep.key))
+ const available=pool.filter(q=>!existing.has(routeID(q))&&!paused.has(new URL(q.ep.url).hostname))
+ return selectPairs(available,limit,pending)
+}
 export function rescuePairs(candidates,tests,limit){
  const retry=new Map(),passed=new Set(),urls=new Set()
  for(const t of tests){
@@ -230,15 +284,25 @@ export function rescuePairs(candidates,tests,limit){
  return selectPairs(candidates.filter(q=>retry.has(routeID(q))&&!passed.has(routeID(q))&&
    retry.get(routeID(q))!==q.num&&!urls.has(q.ep.url)),limit)
 }
-export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=delay,sites=providers,deadline=Date.now()+210000}={}){
- const idx=index(s,now),found=new Map(),done=new Set()
+// Shared, local-only selection. Revalidate the identity and current route
+// count even for a cached entry. This never advances a search cursor.
+function collect(s,now){
+ const idx=index(s,now),found=new Map()
  const keep=q=>{if(!found.has(q.ep.url)){q.score=weight(s,q,idx);found.set(q.ep.url,q)}}
  for(const q of [...(s.pairQueue||[]),...(s.batchQueue||[]),...(s.queue||[])]){
   if(!q.ep||!q.row||!q.x||q.x.id!==q.row.subjectId&&q.group!=='pair')continue
+  if(q.row.kind==='动漫'&&(q.group!=='pair'||q.row.episodes&&q.row.episodes.length!==1))continue
   for(const t of pairRows(s,idx,q.num,{...q.row,episodes:[q.ep]},now,q.at))if(t.x.id===q.x.id)keep(t)
  }
+ return {idx,found,keep}
+}
+export function cachedPairs(s,now){
+ return [...collect(s,now).found.values()]
+}
+export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=delay,sites=providers,deadline=Date.now()+210000}={}){
+ const {idx,found,keep}=collect(s,now),done=new Set()
  const cached=new Set([...found.values()].map(routeID)).size
- const window=pairWindow(s,idx,cached>=420?[14,17,3]:[30,50,5])
+ const window=pairWindow(s,idx,cached>=520?[26,18,4]:[36,48,6])
  const groups=[...new Set(window.ordered.map(lookupTerm))].filter(t=>norm(t).length>=1&&t.length<=90)
  stats.backupPlanned=window.ordered.length
  stats.pendingTV=window.ordered.filter(t=>t.tv).length

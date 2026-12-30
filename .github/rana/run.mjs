@@ -1,5 +1,5 @@
 import {checkOpenAlternates} from './open-alternates.mjs'
-import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs} from './pairing.mjs'
+import {reachTotals,admitPair,discoverPairs,pairTotals,rememberPairs,rescuePairs,selectPairs,remainingPairs,referenceChecks,cachedPairs,needsReference} from './pairing.mjs'
 import {additionalChecks,saveBatch} from './accelerate.mjs'
 import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
@@ -255,10 +255,11 @@ export function resultNew(state,tests,metrics,now){
    f=byFilm.get(x.localId)
    if(!f||f.doubanId||x.id!=='local-'+f.id||f.title!==x.title||f.year!==x.year||!episodeEligible(f,ep))continue
   }
-  if(f&&(excluded(f)||f.kind!==row.kind||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
+  if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
-  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r))continue
+  const reference=entry&&q.group==='pair'&&readyRoutes(entry,f)[0]
+  if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
@@ -311,7 +312,7 @@ export function resultNew(state,tests,metrics,now){
  return adopted
 }
 export function newTarget(q){
- const premiere=!q.x.tv||q.ep.key==='1'||q.ep.key==='1-2'
+ const premiere=!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -329,13 +330,16 @@ export function mediaPauses(state,now){
 export function maintenanceMode(request,state,now){
  if(request!=='rotate')return request
  const age=now-state.lastDiscoveryAt
- return age>=0&&age<165*60000?'pairs':'discover'
+ // A long wait between timers must not starve dedicated pairing.
+ return (age>=0&&age<165*60000)||state.lastRotation==='discover'?'pairs':'discover'
 }
 export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const deadline=Date.now()+25*60000
  const {base,state,warm}=restore(root,cache)
  const mode=maintenanceMode(request,state,now)
  const job=plan(mode,now)
+ const rotation=request==='rotate'
+ if(rotation)state.lastRotation=mode
  job.pilots=!job.dry
  job.accelerate=!job.dry
  const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
@@ -361,6 +365,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.standbyEpisodeTests=standby.length
  pending.push(...standby)
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
+ if(job.pairs)review.push(...referenceChecks(state,pending))
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
@@ -374,12 +379,13 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.backupTests=review.filter(t=>t.backup).length+pending.filter(q=>classify(q).tier===1).length
  stats.firstSourceTests=targets.filter(t=>t.priority<=0).length
  stats.featureTests=targets.filter(t=>t.priority===-1).length
- const controls=job.fill||job.pairs?fillControls(state,review,now):[]
+ const controls=job.fill||job.pairs||rotation?fillControls(state,review,now):[]
  const schedule=[...targets,...controls].map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const pause=mediaPauses(state,now)
  const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
  if(job.pairs)stats.openReleases=await checkOpenAlternates(state,now,run,options)
+ const playbackStarted=Date.now()
  const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
  if(reports.length!==schedule.length)throw Error('Incomplete playback reports')
  const results=[]
@@ -403,8 +409,21 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
  try{checkAvailability(reviewed,controlReports)}
  catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
- const batch=job.accelerate&&!job.pairs&&Date.now()+35000<deadline&&stats.feeds?
+ const leftAt=Date.now()
+ const batch=job.pairs?{
+  reviews:[],candidates:remainingPairs(found.pool,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt)
+ }:job.accelerate&&leftAt+35000<deadline&&stats.feeds?
   additionalChecks(state,review,pending,now,job.fill?240:job.daily?184:140):{reviews:[],candidates:[]}
+ // The scheduled general refresh can also test unclaimed queued
+ // alternates. No extra directory requests or new jobs are involved.
+ const shared=!job.pairs&&job.accelerate&&stats.feeds&&leftAt+90000<deadline?cachedPairs(state,now):[]
+ if(shared.length){
+  const occupied=batch.reviews.length+batch.candidates.length
+  const rest=remainingPairs(shared.filter(q=>!needsReference(q)),[...pending,...batch.candidates],
+   [...review,...batch.reviews],pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt-occupied*2400)
+  stats.sharedQueue={available:shared.length,selected:rest.length}
+  batch.candidates.push(...rest)
+ }
  const more=[...batch.reviews.map(t=>({url:t.l.url,provider:t.l.provider,samples:t.samples})),...batch.candidates.map(newTarget)]
  const moreReports=more.length?await run(more,options):[]
  if(more.length!==moreReports.length)throw Error('Incomplete extra playback reports')
@@ -429,7 +448,11 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.probeErrors=playbackFailures(results)
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length&&!(job.pairs&&!stats.backupPlanned))throw Error('All metadata requests failed, last publication retained')
- resultExisting(state,reviewed,stats,now)
+ const references=reviewed.filter(t=>t.reference)
+ const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=3600)
+ stats.referenceChecks={tested:references.length,measured:measured.length}
+ resultExisting(state,reviewed.filter(t=>!t.reference),stats,now)
+ if(measured.length)resultExisting(state,measured,stats,now)
  // Keep backup-only failures out of the existing-source health quorum.
  resultExisting(state,batchExisting,stats,now)
  stats.accelerated.restored=batchExisting.filter(t=>t.l.state==='ok').length
@@ -446,18 +469,19 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const adopted=resultNew(state,eligible,stats,now)
  stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
  closePilots(state,stats,tested,adopted,now)
- if(job.pairs)rememberPairs(state,found.pool,tested,adopted,stats)
+ if(job.pairs||shared.length)rememberPairs(state,job.pairs?found.pool:shared,tested,adopted,stats)
+ if(stats.sharedQueue)stats.sharedQueue.added=attemptedBatch.filter(t=>t.q.group==='pair'&&adopted.has(t.q.ep.url)).length
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
  if(!job.dry)rememberFailures(state,tested,now,adopted)
  const attempted=new Set(tested.map(t=>t.q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
- if(job.accelerate)saveBatch(state,batchTested,attempted)
+ if(job.accelerate)saveBatch(state,batchTested.filter(t=>t.q.group!=='pair'),attempted)
  // Avoid indefinite growth of the pending repair queue.
  for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
  state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
  const effective=stats.scoresUpdated||stats.updated.length||stats.confirmed||stats.newLines||stats.down
- const publish=Boolean(job.publish&&effective)
+ const publish=Boolean(job.publish&&effective||rotation&&stats.newLines>0)
  if(publish){
   state.catalog.publishedAt=Math.max(now,Date.now())
   eventLog(state,base,state.catalog.publishedAt)

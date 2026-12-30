@@ -86,11 +86,25 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
  const groups=[...perTitle]
  const batches=[],health=state.pilotHealth??={}
  stats.pilots={}
- for(const p of standbyProviders){
+ // Start with recently successful sites when a crowded rotation is near
+ // its deadline. Keep the two-sample gate for all unproved directories.
+ const order=[...standbyProviders].sort((a,b)=>Number(!!health[b.line]?.proven)-Number(!!health[a.line]?.proven))
+ for(const p of order){
   const last=health[p.line]||{}
   const metrics=stats.pilots[p.line]={requests:0,responses:0,matches:0,tests:0,adopted:0}
+  // Run 52796656166 tested two playlists before the validated segment
+  // redirect was present. Its only failures were two hlsError results.
+  // Expire only this one transport hold, once. Keep all URL holds, rate
+  // limits, denied origins, later failures and overlay exclusions.
+  if(p.line===19&&!last.proven&&last.misses===1&&last.until===Date.parse('2026-12-31T16:55:46.914Z')&&
+     last.until>now&&p.segments?.includes('ts1s.yhzyv.com')&&!state.mediaCooldown?.['ts1.yhzybf.com']&&
+     !p.hosts.some(h=>state.mediaCooldown?.[h]>now)){
+   last.until=0
+   metrics.redirectRecheck=true
+  }
   if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
-  const candidates=[],cap=last.proven?(large?24:8):2
+  const sustained=last.proven&&!last.misses&&last.adopted>=2&&last.tested>0&&last.adopted/last.tested>=.65
+  const candidates=[],cap=last.proven?(large?(sustained?48:24):8):2
   const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
   if(p.checks?.length&&!last.proven){
    // Try one known film and one series before spending a whole pilot on
@@ -99,7 +113,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
    queries.sort((a,b)=>rank(a)-rank(b))
   }
   else if(queries.length)queries.push(...queries.splice(0,Math.abs(p.line-101)%queries.length))
-  for(const [query,match] of queries.slice(0,large&&last.proven?16:large?8:4)){
+  for(const [query,match] of queries.slice(0,large&&last.proven?(sustained?24:16):large?8:4)){
    if(candidates.length>=cap||Date.now()>deadline)break
    if(metrics.requests)await wait(850)
    metrics.requests++
@@ -124,6 +138,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   }
   batches.push(...candidates)
   if(metrics.denied||metrics.requests&&!metrics.responses)health[p.line]={...last,until:now+24*hour}
+  else if(!last.proven&&metrics.responses>=6&&!metrics.matches)health[p.line]={...last,until:now+4*hour}
  }
  return batches
 }
@@ -147,7 +162,7 @@ export function closePilots(state,stats,tests,adopted,now){
   const misses=m.adopted?0:Math.min((last.misses||0)+1,3)
   const proven=m.adopted>0||!!last.proven&&misses===1&&!denied
   const pause=denied?24:!misses?0:proven?4:24*misses
-  state.pilotHealth[p.line]={proven,misses,until:pause?now+pause*hour:0}
+  state.pilotHealth[p.line]={proven,misses,adopted:m.adopted,tested:m.tests,until:pause?now+pause*hour:0}
  }
 }
 export function mergePilots(choices,existing){
