@@ -179,3 +179,30 @@ test('Fresh comparison applies only to corresponding, verified 167-part releases
  }
  assert(!comparableTiming(q,r,1828,line,{ok:true,duration:1828,adSignals:4}))
 })
+
+test('One credited lead requires the exact, signed-off KBS release and director',()=>{
+ const ids=cards.filter(t=>t.cast===1)
+ assert.equal(ids.length,1)
+ const c=ids[0],release=c.entries[0]
+ assert.equal(c.subject,'38223443')
+ assert.equal(release.parts.length,43)
+ for(const x of [{subject:'28223443'},{size:44},{display:'爱情来了2'},{area:'日本'},{year:'2025'},{category:'动漫'}])
+  assert.throws(()=>buildShows([{...c,...x}]))
+ for(const x of [{source:'152469'},{num:23},{identifier:c.subject}])
+  assert.throws(()=>buildShows([{...c,entries:[{...release,...x}]}]))
+ const f={id:'b'.repeat(20),doubanId:c.subject,year:c.year,title:c.title,area:c.area,kind:'剧集',
+  director:'洪硕九',actors:'安喜延',episodeCount:c.size}
+ const episodes=Array.from({length:c.size},(_,i)=>({key:String(i+1),title:'第'+(i+1)+'集',url:'https://hn.bfvvs.com/approved/'+(i+1)+'/index.m3u8'}))
+ const row={title:c.title,year:c.year,area:c.area,kind:'剧集',actors:f.actors,director:f.director,externalId:release.source,episodes}
+ const hash=e=>digest(JSON.stringify([22,row.externalId,row.title,row.kind,row.year,row.area,'',e.key,e.title,e.url]))
+ const demo=buildShows([{...c,entries:[{...release,parts:episodes.map(hash)}]}])
+ assert(demo.whole(f,22,row,now))
+ for(const x of [{director:''},{actors:'其他演员'},{subjectId:c.subject},{externalId:'152469'}])
+  assert(!demo.whole(f,22,{...row,...x},now))
+ assert(!demo.whole({...f,episodeCount:42},22,row,now))
+ const next={key:'44',title:'第44集',url:'https://hn.bfvvs.com/approved/44/index.m3u8'}
+ assert(demo.whole({...f,episodeCount:44},22,{...row,episodes:[...episodes,next]},now))
+ assert(!demo.whole({...f,episodeCount:44},22,{...row,episodes:[next]},now,true))
+ assert(!demo.whole(f,22,{...row,episodes:[...episodes,{...next,url:episodes[0].url}]},now))
+ assert(!demo.whole(f,22,{...row,episodes:[{...episodes[0],url:next.url},...episodes.slice(1)]},now))
+})

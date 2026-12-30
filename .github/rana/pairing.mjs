@@ -1,3 +1,5 @@
+import {names,titleID,sameCredits,firstSeason,completeSeason} from './season-identity.mjs'
+export {sameCredits}
 import {catalogBatches} from './catalog-batches.mjs'
 import {collectNumbering} from './numbering.mjs'
 import {shows,compareIntervals,comparableTiming} from './show-editions.mjs'
@@ -18,9 +20,7 @@ const hour=3600000
 const ordinary=new Set(providers.map(p=>p.line))
 const routeID=q=>q.x.id+'|'+q.ep.key
 const id=f=>f.doubanId||'local-'+f.id
-const titleID=f=>norm(f.title)+'|'+f.year+'|'+f.kind
 const target=f=>({id:id(f),...(!f.doubanId?{localId:f.id}:{}),title:f.title,year:f.year,rate:f.rating||'',tv:f.kind==='剧集',film:{id:f.id}})
-const names=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>x.length>=2&&!['未知','佚名','不详','其他','主演'].includes(x)))
 // The catalog operator discloses an overseas restriction at
 // https://mujiziyuan02.com/help . Do not infer the visitor's location.
 // Preserve these streams, but prioritize a second, independently tested
@@ -69,13 +69,6 @@ function eligible(s,f,now){
   s.items[f.id]?.some(e=>single(s,f,e,now))
 }
 
-// Missing identifiers require one unambiguous exact edition plus at least
-// two independently matching credits. Never infer or write a subject ID.
-export function sameCredits(f,row){
- if(titleID(f)!==titleID(row))return false
- const credits=names(row.actors)
- return [...names(f.actors)].filter(a=>credits.has(a)).length>=2
-}
 // Some directories file feature animations under a different category.
 // Only an existing single, identified movie can use that row. Keep the
 // unmodified source category in the queue for the final identity check.
@@ -84,16 +77,6 @@ function animatedFeature(f,row){
   row.kind==='动漫'&&row.episodes?.length===1&&row.episodes[0].key==='1'&&
   !/特别篇|特辑|加更|彩蛋|合集|幕后|精编|特典/.test(row.episodes[0].title)&&
   !!f.doubanId&&f.doubanId===row.subjectId&&sameCredits(f,{...row,kind:f.kind})
-}
-// Some season-one listings only use the series title. Accept omission
-// of that single suffix on a complete, consecutively numbered season
-// with an exact type, year, subject and two shared cast credits.
-function firstSeason(f,row){
- if(!f?.doubanId||row?.subjectId!==f.doubanId||f.kind!=='剧集'||row.kind!==f.kind||row.year!==f.year||
-   !(f.episodeCount>=2&&f.episodeCount<=200))return false
- const season=identifySeason(f.title)
- return season?.number===1&&season.key===norm(row.title)&&!identifySeason(row.title)&&
-   sameCredits(f,{...row,title:f.title})
 }
 // This directory disambiguates homonyms by appending the release year.
 // Allow this precise suffix only on a known feature. Missing catalog IDs
@@ -132,7 +115,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return q.need==='unconfirmed'||!!q.showEdition||!!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -145,7 +128,7 @@ export function referenceChecks(s,pending,limit=16){
   const film=films.get(q.x.film?.id)
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
   const l=ep&&readyRoutes(ep,film)[0]
-  const minimum=q.showEdition||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
+  const minimum=q.showEdition||q.omittedSeason||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
   if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=minimum&&!compareIntervals(q,l))continue
   seen.add(l.url);out.push({film,ep,l,reference:true,minimum,...(q.localEdition?{historical:true}:{})})
  }
@@ -240,8 +223,7 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
     row.kind==='电影'&&row.episodes.length!==1||!Number.isFinite(at)||at>now||at<now-36*hour)return []
  const hint=idx.byId.get(row.subjectId)
  if(row.seasonSize===undefined&&firstSeason(hint,row)){
-  if(row.episodes.length!==hint.episodeCount||row.episodes.some((e,i)=>e.key!==String(i+1)||
-    !mainPart(row,e,now)||!episodeEligible(hint,e))||new Set(row.episodes.map(e=>e.url)).size!==hint.episodeCount)return []
+  if(!completeSeason(hint,row,now))return []
   row={...row,seasonSize:hint.episodeCount}
  }
  const edition=shows.find(num,row)
@@ -250,6 +232,7 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
  if(!normal&&row.kind!=='剧集')return []
  const slim=Object.fromEntries(['title','year','kind','area','subjectId','externalId','genres','actors','alias'].filter(k=>typeof row[k]==='string').map(k=>[k,row[k]]))
  if(Object.values(slim).some(x=>x.length>1600))return []
+ if(edition?.c.subject==='38223443')slim.director=row.director
  if(row.audioEdition)slim.audioEdition=row.audioEdition
  if(row.seasonSize!==undefined)slim.seasonSize=row.seasonSize
  const out=[]

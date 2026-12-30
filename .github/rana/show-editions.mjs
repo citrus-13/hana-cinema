@@ -9,7 +9,16 @@ import {excluded} from './selection.mjs'
 // a listing and a reviewed alternative can never create a new episode.
 const credits=s=>new Set(String(s||'').split(/[、,，/|;]/u).map(norm).filter(x=>x.length>1&&!['未知','其他','主演','不详','佚名'].includes(x)))
 const stamp=(num,r,e)=>digest(JSON.stringify([num,r.externalId,r.title,r.kind,r.year,r.area,r.subjectId||'',e.key,e.title,e.url]))
+// KBS T2026-0039. At review, both directories matched the local director
+// and lead, and had 43 consecutive parts. The identified listing matched
+// 19 original URLs. The no-ID listing matched episodes 2 and 3 verbatim.
+// Only its first 43 individually pinned parts are considered below.
+const kbsCard=c=>c.subject==='38223443'&&c.year==='2026'&&c.title==='爱情来了'&&c.display===c.title&&
+ c.area==='韩国'&&c.size===43&&c.cast===1&&c.category==='剧集'&&c.entries?.length===1
+const kbsRelease=(c,rec)=>kbsCard(c)&&rec?.num===22&&rec.source==='152468'&&rec.identifier===''
 function credited(f,row,minimum){
+ if(minimum===1)return f.doubanId==='38223443'&&f.director==='洪硕九'&&row.director===f.director&&
+  f.actors==='安喜延'&&row.actors===f.actors&&row.title==='爱情来了'
  const names=credits(row.actors)
  if(minimum>=3)return [...credits(f.actors)].filter(a=>names.has(a)).length>=minimum
  // The old card has no credits. The seven-part HBO cast is listed at
@@ -25,7 +34,7 @@ export function buildShows(cards){
   if(subjects.has(c.subject)||!/^\d{5,10}$/.test(c.subject)||!/^\d{4}$/.test(c.year)||
     !c.title||!c.area||!c.display||!['剧集','动漫'].includes(c.category)||
     !Number.isInteger(c.size)||c.size<2||c.size>200||!Number.isInteger(c.cast)||
-    (c.cast<3&&!(c.subject==='30441731'&&c.cast===0))||!c.entries.length)throw Error('Invalid reviewed season')
+    (c.cast<3&&!(c.subject==='30441731'&&c.cast===0)&&!kbsRelease(c,c.entries?.[0]))||!c.entries.length)throw Error('Invalid reviewed season')
   subjects.add(c.subject)
   for(const rec of c.entries){
    const key=rec.num+'|'+rec.source
@@ -34,7 +43,7 @@ export function buildShows(cards){
    const missing=rec.num===22&&rec.source==='119595'&&c.subject==='2360882'&&
     c.size===167&&c.cast>=8&&rec.identifier===''
    if(indexed.has(key)||!/^\d{1,12}$/.test(rec.source)||![8,13,15,22,23,25,251].includes(rec.num)||
-     rec.identifier!==c.subject&&!missing||rec.parts.length!==c.size||
+     rec.identifier!==c.subject&&!missing&&!kbsRelease(c,rec)||rec.parts.length!==c.size||
      new Set(rec.parts).size!==c.size||rec.parts.some(h=>!/^[0-9a-f]{64}$/.test(h)))throw Error('Invalid reviewed listing')
    indexed.set(key,{c,rec})
   }
@@ -44,7 +53,8 @@ export function buildShows(cards){
   if(!f||!b||!row||f.kind!=='剧集'||excluded(f)||excluded(row)||paidRelease(f)||paidRelease(row))return false
   const {c,rec}=b
   return f.doubanId===c.subject&&f.year===c.year&&f.title===c.title&&f.area===c.area&&
-    f.episodeCount>=1&&f.episodeCount<=c.size&&row.externalId===rec.source&&(row.subjectId||'')===rec.identifier&&
+    (kbsRelease(c,rec)?f.episodeCount>=c.size&&f.episodeCount<=200:f.episodeCount>=1&&f.episodeCount<=c.size)&&
+    row.externalId===rec.source&&(row.subjectId||'')===rec.identifier&&
     row.kind===c.category&&row.area===c.area&&row.year===c.year&&norm(row.title)===norm(c.display)&&credited(f,row,c.cast)
  }
  function pinned(b,row,e){
@@ -59,8 +69,13 @@ export function buildShows(cards){
    const b=find(num,row)
    if(!matches(f,b,row)||!acceptable(row,num))return false
    if(cached)return row.episodes.length===1&&pinned(b,row,row.episodes[0])
-   return row.episodes.length===b.c.size&&row.episodes.every((e,i)=>
-     e.key===String(i+1)&&mainPart(row,e,now)&&episodeEligible(f,e)&&pinned(b,row,e))
+   const ongoing=kbsRelease(b.c,b.rec)
+   if(ongoing){
+    if(row.episodes.length<b.c.size||row.episodes.length>200||
+      new Set(row.episodes.map(e=>e.url)).size!==row.episodes.length)return false
+   }else if(row.episodes.length!==b.c.size)return false
+   return row.episodes.every((e,i)=>e.key===String(i+1)&&mainPart(row,e,now)&&episodeEligible(f,e)&&
+    (ongoing&&i>=b.c.size||pinned(b,row,e)))
   },
   agrees(f,original,num,row,e){
    const b=find(num,row)

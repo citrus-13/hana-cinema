@@ -97,5 +97,6 @@ export function preferredFeature(row){
  const hash=mediaHashes.get(row?.subjectId)
  return !!hash&&Array.isArray(row?.episodes)&&row.episodes.some(e=>typeof e.url==='string'&&digest(e.url)===hash)
 }
-export const complementarySubjects=new Set([...hints.complement,...englishLeads,...featureHints])
+export const firstSeasonHints=new Set(hints.firstSeasons||[])
+export const complementarySubjects=new Set([...hints.complement,...englishLeads,...featureHints,...firstSeasonHints])
 export const audioLead=(id,num)=>num===251?englishLeads.has(id):originalLeads.has(id)||englishLeads.has(id)
