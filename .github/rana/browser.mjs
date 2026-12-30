@@ -274,7 +274,7 @@ async function probeOne(browser, target, policy, bundle, timeout) {
   }
 }
 
-export async function probeBatch(targets, { parallel = 3, timeout = 14000, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
+export async function probeBatch(targets, { parallel = 3, timeout = 14000, deadline = Infinity, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
   if (!Array.isArray(targets)) return []
   if (!targets.length) return []
   let policy
@@ -300,8 +300,14 @@ export async function probeBatch(targets, { parallel = 3, timeout = 14000, chrom
         const { target, index } = queue[cursor++]
         const samples = [2, 3, 8].includes(target.samples) ? target.samples : 0
         const base = integer(timeout, 14000, 1000, 30000)
-        const result = await probeOne(browser, { url: target.url, provider: target.provider, samples },
-          policy, bundle, samples === 8 ? Math.max(base, 96000) : samples ? Math.max(base, 28000) : base)
+        const allowance = samples === 8 ? Math.max(base, 96000) : samples ? Math.max(base, 28000) : base
+        // Leave time for the validated snapshot, publication and Pages readback.
+        // A task without enough time to run is not evidence that a line failed.
+        if (Date.now() + allowance + 5000 > deadline) {
+          results[index] = fail('deferred')
+          continue
+        }
+        const result = await probeOne(browser, { url: target.url, provider: target.provider, samples }, policy, bundle, allowance)
         results[index] = await inspectCandidate(result, samples, reader)
       }
     }

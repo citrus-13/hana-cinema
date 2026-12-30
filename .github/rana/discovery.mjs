@@ -1,3 +1,4 @@
+import {priorityWindow,lookupTerm,pilotSearch} from './standby.mjs'
 import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
 import {secureJSON} from './charts.mjs'
 import {backlog,missingRow,rememberCount,movieEdition} from './backlog.mjs'
@@ -139,7 +140,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  if(!plan.dry)Object.assign(state,airingWindow.positions)
  const wanted=tracked.map(f=>idx.byId.get(f.doubanId)).filter(Boolean)
  const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
- const backups=plan.dry?[]:backupWindow(state,idx.byId,now,plan.daily||plan.fill)
+ const rotation={...state}
+ const large=plan.daily||plan.fill
+ const focusBackups=plan.dry?null:priorityWindow(state,idx.byId,now,large)
+ const ordinary=plan.dry?[]:backupWindow(rotation,idx.byId,now,large)
+ const backups=distinct([...(focusBackups?.ordered||[]),...ordinary])
  // Look up corrected season metadata by series name. Still require the
  // exact subject and episode during matching. Do not spend the rotation budget.
  const targetsForReview=plan.fill||plan.daily?[...new Set([...aliasSubjects,...relatedStandbys(state,now)])]:[]
@@ -147,14 +152,20 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const f=known.get(x?.film?.id)
   return f?.kind==='剧集'&&state.items[f.id].some(ep=>readyRoutes(ep,f).length===1)
  })
- stats.backupSearches=distinct([...backups,...recovered]).length
+ const top=large&&!plan.dry?state.catalog.board.top250.flatMap(row=>{
+  const x=idx.byId.get(row.id),f=known.get(x?.film?.id)
+  return f&&state.items[f.id]?.length===1&&readyRoutes(state.items[f.id][0],f).length===1?[x]:[]
+ }).slice(0,4):[]
+ const standbyTargets=distinct([...recovered,...top,...backups])
+ const completed=new Set()
+ stats.backupPlanned=standbyTargets.length
  const seen= new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  const withinTotal=(x,ep)=>{
   const total=state.episodeTotals?.[x.id]||x.total
   return !x.tv||!total||!/^\d+$/.test(ep.key)||Number(ep.key)<=total
  }
  const held=overlayHolds(state.overlayHits,now)
- const retryable=ep=>!held[digest(ep.url)]&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000
+ const retryable=ep=>!held[digest(ep.url)]&&!(state.probeRetry?.[digest(ep.url)]>now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000
  const queuedOK=q=>withinTotal(q.x,q.ep)&&!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
    retryable(q.ep)
  const queue=new Map((state.queue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
@@ -247,6 +258,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   const report=stats.sources[p.line]={requests:0,nonempty:0,errors:0}
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
+  // One lookup serves all selected seasons of the same family. Do not lose
+  // the entire standby lane to failures in unrelated chart or latest queries.
+  for(const x of standbyTargets)jobs.push({mode:'search',query:x.localId?queryFor(x):lookupTerm(x),target:x,standby:true})
   for(const x of hot)jobs.push({mode:'search',query:x.title,target:x,tracked:true})
   for(const [query,subjects] of targets?.queries||[]){
    const task=jobs.find(j=>j.query===query)
@@ -260,13 +274,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   for(const query of focus?.keywords||[])jobs.push({mode:'search',query,comedy:true})
   for(const family of seasonScan.selected)jobs.push({mode:'search',query:family.name,family})
   for(const movie of movieScan.selected)jobs.push({mode:'search',query:movie.name,movie})
-  for(const x of recovered)jobs.push({mode:'search',query:identifySeason(x.title)?.name||queryFor(x),target:x})
-  for(const x of distinct([...backups,...desired])){
-   // Providers often index the series name without season suffixes. A
-   // shared request can serve several seasons, with exact matching below.
-   const name=x.tv&&backups.includes(x)&&!x.localId&&identifySeason(x.title)?.name
-   jobs.push({mode:'search',query:name||queryFor(x),target:x})
-  }
+  for(const x of desired)if(!backups.some(t=>t.id===x.id))jobs.push({mode:'search',query:queryFor(x),target:x})
   for(const [query,watch] of extras)jobs.push({mode:'search',query,watch})
   const requests=groupRequests(jobs)
   stats.queriesSaved+=jobs.length-requests.length
@@ -275,7 +283,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const start=Date.now()
    report.requests++
    try{
-    const rows=await fetcher(p,{...tasks[0],timeoutMs:7500})
+    const rows=await fetcher(p,{...(tasks.find(t=>t.movie||t.family)||tasks[0]),timeoutMs:7500})
+    for(const task of tasks)if(task.standby)completed.add(task.target.id)
     if(rows.length)report.nonempty++
     if(rows.length&&tasks[0].mode==='latest')requested.add(p.line)
     for(const task of tasks)if(task.tracked)searched.add(task.target.id)
@@ -346,6 +355,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    if(jobs.length>1)await wait(Math.max(100,950-(Date.now()-start)))
   }
  }))
+ stats.backupSearches=completed.size
+ focusBackups?.commit(completed)
+ if(ordinary.length&&ordinary.every(x=>completed.has(x.id))){
+  for(const k of ['spareMovieAfter','spareSeriesAfter','spareSeriesAfterOverseas'])if(rotation[k])state[k]=rotation[k]
+ }
  if(!plan.dry){
   state.cinemaChecks=Object.fromEntries(Object.keys(tracks).map(id=>[id,searched.has(id)?now:state.cinemaChecks?.[id]||0]))
   stats.moviesSearched=searched.size
@@ -433,12 +447,14 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  stats.feeds=requested.size;stats.newCandidates=collected;stats.gaps=active.length
  // Bound both the private staging data and the amount of media fetched at each check.
  const sorted=[...queue.values()].sort((a,b)=>b.score-a.score||a.at-b.at)
- if(sorted.length<=550){state.queue=sorted;return}
+ const pilot=plan.pilots&&!plan.dry?await pilotSearch(state,standbyTargets,now,stats,{fetcher,wait,large}):[]
+ if(sorted.length<=550){state.queue=sorted;return pilot}
  // The ordinary queue limits each season to ten parts. Preserve the rest
  // of a corrected season for its one-by-one checks within the same cap.
- const keep=plan.fill&&recovered.length?standbyParts({...state,queue:sorted},[],now,44):[]
+ const keep=recovered.length?standbyParts({...state,queue:sorted},[],now,plan.fill?44:16):[]
  const retained=new Set(keep)
  state.queue=[...keep,...pick(sorted.filter(q=>!retained.has(q)),550-keep.length,state)]
+ return pilot
 }
 export function takeCandidates(state,limit){
  return pick(state.queue,limit,state)

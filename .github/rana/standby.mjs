@@ -1,0 +1,144 @@
+import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm} from './rules.mjs'
+import {readyRoutes,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
+import {identifySeason} from './season-backfill.mjs'
+import {overseas} from './series-priority.mjs'
+import {excluded} from './selection.mjs'
+
+const hour=3600000
+const partID=q=>q.x.id+'|'+q.ep.key
+const order=(a,b)=>a.id.localeCompare(b.id)
+const target=f=>({id:f.doubanId,title:f.title,year:f.year,rate:f.rating||'',tv:f.kind==='剧集',film:{id:f.id}})
+const selectFilm=f=>f.kind==='电影'||overseas(f)
+const eligible=(s,f,now)=>f.doubanId&&f.year&&!f.credit&&selectFilm(f)&&!paidRelease(f)&&!excluded(f)&&
+  s.items[f.id]?.some(e=>mainPart(f,e,now)&&readyRoutes(e,f).length===1)
+
+// Each eligible group has its own persistent position. Even on a manual
+// release, only these public identifiers can be carried to the next draft.
+export function priorityWindow(state,byId,now,large){
+ const pools=[[],[]]
+ for(const f of state.catalog.films){
+  if(!eligible(state,f,now)||byId.get(f.doubanId)?.film?.id!==f.id)continue
+  pools[Number(f.kind==='剧集')].push(f)
+ }
+ const plans=pools.map((list,i)=>{
+  list.sort(order)
+  const key=i?'foreignSpareAfter':'movieSpareAfter'
+  const start=Math.max(0,list.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
+  const limit=(large?[12,18]:[6,10])[i]
+  return {key,rows:list.slice(start).concat(list.slice(0,start)).slice(0,limit)}
+ })
+ const ordered=[]
+ for(let i=0;i<Math.max(...plans.map(p=>p.rows.length));i++)for(const p of plans)if(p.rows[i])ordered.push(target(p.rows[i]))
+ return {ordered,commit(completed){
+  for(const {key,rows} of plans){
+   for(const f of rows){
+    if(!completed.has(f.doubanId))break
+    state[key]=f.id
+   }
+  }
+ }}
+}
+export const lookupTerm=x=>x.tv&&identifySeason(x.title)?.name||x.title
+export function screenedStandby(f,ep,q,report){
+ if(!isStandbyProvider(q.num))return true
+ if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
+    q.row.kind!==f.kind||q.row.year!==f.year||!fits(q.row,target(f),f.kind==='剧集')||
+    q.ep.key!==ep.key||!mediaOK(q.ep.url,q.num))return false
+ const ready=readyRoutes(ep,f)
+ if(ready.length!==1||!distinctOrigin(ready[0],{provider:q.num,url:q.ep.url})||
+  new URL(ready[0].url).pathname===new URL(q.ep.url).pathname)return false
+ if(report===undefined)return true
+ return report?.ok&&report.overlay===false&&Number.isInteger(report.frameChecks)&&report.frameChecks>=(f.kind==='电影'||ep.key==='1'?3:2)&&
+  report.width>=640&&report.height>=360
+}
+export function trialRows(state,f,p,row,now,seen){
+ if(!f||!eligible(state,f,now)||row.subjectId!==f.doubanId||row.year!==f.year||
+    row.kind!==f.kind||excluded(row)||paidRelease(row)||!acceptable(row,p.line)||
+    !fits(row,target(f),f.kind==='剧集'))return []
+ const episodes=state.items[f.id]
+ const found=[]
+ for(const ep of row.episodes){
+  const original=episodes.find(e=>e.key===ep.key)
+  if(!original||seen.has(ep.url)||onHold(ep.url)||!mainPart(f,original,now)||!mainPart(row,ep,now))continue
+  const hash=digest(ep.url)
+  if((state.failedParts?.[hash]||0)>now-24*hour||(state.overlayHits?.[hash]||0)>now-14*24*hour||
+    (state.probeRetry?.[hash]||0)>now)continue
+  const q={x:target(f),row,ep,num:p.line,group:'standby',at:now,score:0}
+  if(screenedStandby(f,original,q))found.push(q)
+ }
+ return found
+}
+
+// Test a small number of new hosts in isolation. Unverified addresses are
+// neither written to the public catalog nor mixed into the normal queue.
+export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=false}){
+ const known=new Map(state.catalog.films.map(f=>[f.id,f]))
+ const first=standbyProviders.flatMap(p=>p.checks||[]).flatMap(id=>state.catalog.films.filter(f=>f.doubanId===id))
+ const films=[...first,...targets.map(x=>known.get(x.film?.id))].filter(f=>f&&eligible(state,f,now))
+ const seen=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
+ const perTitle=new Map()
+ for(const f of films){
+  const term=lookupTerm(target(f))
+  if(!term||norm(term).length<2)continue
+  if(!perTitle.has(term))perTitle.set(term,new Map())
+  perTitle.get(term).set(f.doubanId,f)
+ }
+ const groups=[...perTitle]
+ const batches=[],health=state.pilotHealth??={}
+ stats.pilots={}
+ for(const p of standbyProviders){
+  const last=health[p.line]||{}
+  const metrics=stats.pilots[p.line]={requests:0,responses:0,matches:0,tests:0,adopted:0}
+  if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
+  const candidates=[],cap=last.proven?(large?8:4):2
+  const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
+  if(p.checks)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
+  else if(queries.length)queries.push(...queries.splice(0,(p.line-101)%queries.length))
+  for(const [query,match] of queries.slice(0,large?8:4)){
+   if(candidates.length>=cap)break
+   if(metrics.requests)await wait(850)
+   metrics.requests++
+   try{
+    const rows=await fetcher(p,{mode:'search',query,timeoutMs:5500})
+    metrics.responses++
+    for(const row of rows){
+     const f=match.get(row.subjectId)
+     if(!f)continue
+     const parts=trialRows(state,f,p,row,now,seen)
+     metrics.matches+=parts.length
+     for(const q of parts){
+      if(candidates.length===cap)break
+      if(seen.has(q.ep.url))continue
+      candidates.push(q);seen.add(q.ep.url)
+     }
+    }
+   }catch(error){
+    if([401,403,418,429].includes(error.httpStatus)||metrics.requests-metrics.responses>=2)break
+   }
+  }
+  batches.push(...candidates)
+  if(metrics.requests&&!metrics.responses)health[p.line]={...last,until:now+24*hour}
+ }
+ return batches
+}
+export function closePilots(state,stats,tests,adopted,now){
+ for(const p of standbyProviders){
+  const m=stats.pilots?.[p.line]
+  if(!m)continue
+  const results=tests.filter(({q,r})=>q.num===p.line&&r?.error!=='deferred'&&r?.error!=='screenUnavailable')
+  m.tests=results.length
+  if(!m.tests)continue
+  m.adopted=results.filter(t=>adopted.has(t.q.ep.url)).length
+  const last=state.pilotHealth?.[p.line]||{}
+  const misses=m.adopted?0:Math.min((last.misses||0)+1,3)
+  state.pilotHealth[p.line]={proven:m.adopted>0,misses,until:misses?now+misses*24*hour:0}
+ }
+}
+export function mergePilots(choices,existing){
+ const used=new Set(existing.map(partID)),urls=new Set(existing.map(q=>q.ep.url))
+ return choices.filter(q=>{
+  const id=partID(q)
+  if(used.has(id)||urls.has(q.ep.url))return false
+  used.add(id);urls.add(q.ep.url);return true
+ })
+}

@@ -1,4 +1,4 @@
-import {seriesWindow,dramaOrder} from './series-priority.mjs'
+import {seriesWindow,dramaOrder,overseas} from './series-priority.mjs'
 import {aliasSubjects,episodeEligible,onHold,flagged,premiereDate,digest} from './rules.mjs'
 import {excluded} from './selection.mjs'
 import {identifySeason} from './season-backfill.mjs'
@@ -106,15 +106,18 @@ export function overlayHolds(records,now){
  return Object.fromEntries(Object.entries(records||{}).filter(([id,at])=>
   /^[0-9a-f]{64}$/.test(id)&&Number.isSafeInteger(at)&&at>now-14*86400000&&at<=now).slice(-2000))
 }
-export function rememberFailures(state,results,now){
+export function rememberFailures(state,results,now,adopted){
  const cutoff=now-24*3600000
  const failed=Object.entries(state.failedParts||{}).filter(([,at])=>at>cutoff)
  const held=overlayHolds(state.overlayHits,now)
- for(const {q,r} of results)if(!r?.ok){
+ const retry=Object.fromEntries(Object.entries(state.probeRetry||{}).filter(([,at])=>at>now&&at<=now+3*3600000))
+ for(const {q,r} of results)if(r?.error!=='deferred'&&(!r?.ok||adopted&&!adopted.has(q.ep.url))){
   const key=digest(q.ep.url)
   if(r?.overlay===true)held[key]=now
-  if(r?.error!=='screenUnavailable')failed.push([key,now])
+  if(r?.error==='screenUnavailable'||r?.error==='browserUnavailable')retry[key]=now+3*3600000
+  else failed.push([key,now])
  }
+ state.probeRetry=Object.fromEntries(Object.entries(retry).slice(-1000))
  state.overlayHits=overlayHolds(held,now)
  state.failedParts=Object.fromEntries(failed.slice(-1500))
 }
@@ -201,6 +204,22 @@ export function coverageIndex(state){
   return {tier:replacement?2:ready.length,featured:!q.x.tv&&featured.has(q.x.id)}
  }
 }
+// Protect both requested groups even if one lane has thousands of candidates.
+// Unused slots flow back to the remaining standby pool.
+export function chooseBackups(pool,limit){
+ if(limit<3)return roundRobin(pool,limit)
+ const films=pool.filter(q=>q.row?.kind==='电影')
+ const series=pool.filter(q=>overseas(q.row))
+ const chosen=[...roundRobin(films,Math.floor(limit/3)),...roundRobin(series,Math.floor(limit/2))]
+ const used=new Set(chosen.map(q=>q.x.id+'|'+q.ep.key))
+ const rest=pool.filter(q=>!used.has(q.x.id+'|'+q.ep.key))
+ chosen.push(...roundRobin(rest,limit-chosen.length))
+ if(chosen.length<limit){
+  const done=new Set(chosen)
+  chosen.push(...roundRobin(pool.filter(q=>!done.has(q)),limit-chosen.length))
+ }
+ return chosen
+}
 export function pick(queue,limit,state){
  if(!state)return roundRobin(queue,limit)
  const classify=coverageIndex(state)
@@ -216,11 +235,11 @@ export function pick(queue,limit,state){
  // A full queue of new releases used to starve single-route episodes forever.
  // Reserve only slots that can actually be filled. Small checks stay gap-first.
  const quota=limit>=12?Math.floor(limit/3):0
- const reserved=roundRobin(pools[1],quota)
+ const reserved=chooseBackups(pools[1],quota)
  const picked=roundRobin(pools[0],limit-reserved.length).map(q=>original.get(q))
  for(const pool of pools.slice(1)){
   if(picked.length>=limit)break
-  picked.push(...roundRobin(pool,limit-picked.length).map(q=>original.get(q)))
+  picked.push(...(pool===pools[1]?chooseBackups:roundRobin)(pool,limit-picked.length).map(q=>original.get(q)))
  }
  return picked
 }
@@ -254,14 +273,14 @@ export function relatedStandbys(state,now){
    series.get(season.key).push({number:season.number,id:film.doubanId})
   }
  }
- for(const seed of seeds.sort((a,b)=>b.last-a.last||b.count-a.count)){
+ for(const seed of seeds.sort((a,b)=>b.count-a.count||b.last-a.last)){
   const related=(series.get(seed.key)||[]).filter(s=>s.number!==seed.number)
   if(related.length)return related.sort((a,b)=>Math.abs(a.number-seed.number)-Math.abs(b.number-seed.number)).slice(0,4).map(s=>s.id)
  }
  return []
 }
 
-// In a manual fill, finish one short batch of standbys for a season that
+// Finish one short batch of standbys for a season that
 // already has a working primary. Never use an ambiguous season or two URLs
 // for a single part, or retest an occupied slot.
 export function standbyParts(state,chosen,now,limit){

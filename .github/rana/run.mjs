@@ -1,3 +1,4 @@
+import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
 import {relatedStandbys,standbyParts,routeStats,distinctOrigin,readyRoutes,coveredParts,overlapsPair,coverageIndex,continuations,sameNumbering,orderParts,comedy,mainPart,paidRelease,recent,rememberFailures} from './coverage.mjs'
@@ -5,14 +6,14 @@ import {excluded} from './selection.mjs'
 import {appendFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
+import {reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,allProviders,isStandbyProvider,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
 import {watchedMovie} from './backlog.mjs'
 import {durationMatches,alternatives,candidatePassed,preferMeasured} from './alternatives.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
-const trustedProviders=new Set(['10','19','212',...providers.map(p=>String(p.line))])
+const trustedProviders=new Set(['10','19','212',...allProviders.map(p=>String(p.line))])
 const day=86400000
 function locations(state){
  const byId=new Map(),byFilm=new Map()
@@ -198,6 +199,7 @@ export function resultExisting(state,tests,metrics,now){
  }
 }
 export function resultNew(state,tests,metrics,now){
+ const adopted=new Set()
  const {byId,byFilm}=locations(state)
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
@@ -216,6 +218,7 @@ export function resultNew(state,tests,metrics,now){
   if(f&&(excluded(f)||f.kind!==row.kind||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
+  if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r)))continue
   if(f&&!episodeEligible(f,ep))continue
   const prior=entry?.lines.map(l=>state.timings[digest(l.url)]).find(Boolean)
   const knownShort=x.id==='39016966'&&x.year==='2026'
@@ -258,18 +261,22 @@ export function resultNew(state,tests,metrics,now){
   }
   if(q.group)metrics[q.group+'Lines']=(metrics[q.group+'Lines']||0)+1
   metrics.newLines++
+  adopted.add(ep.url)
   globalUrls.add(line.url);state.timings[digest(line.url)]=r.duration
   delete state.retry[x.id]
   summarize(f,es)
  }
  attach(state.catalog)
+ return adopted
 }
 export function newTarget(q){
  const premiere=!q.x.tv||q.ep.key==='1'||q.ep.key==='1-2'
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 export async function maintain(root,cache,mode,now=Date.now(),deps={}){
+ const deadline=Date.now()+25*60000
  const job=plan(mode,now)
+ job.pilots=!job.dry
  const {base,state,warm}=restore(root,cache)
  const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
  if(job.charts){
@@ -278,16 +285,18 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  }
  attach(state.catalog)
  if(!job.dry&&!deps.discover)await refreshCinema(state,now,stats)
- await (deps.discover||discover)(state,job,stats,now)
+ const pilot=await (deps.discover||discover)(state,job,stats,now)
  const review=regular(state,job,now)
  const pending=takeCandidates(state,job.dry?2:job.fill?80:job.daily?70:job.charts?46:32)
  const follow=job.dry?[]:continuations(state,pending,job.fill?24:12,now)
  stats.continuationTests=follow.length
  pending.push(...follow)
- // Only expand manual fills when a neighboring season has a recent match.
- const standby=job.fill?standbyParts(state,pending,now,relatedStandbys(state,now).length?44:16):[]
+ // Regular scheduled passes also follow up, without adding another workflow.
+ const limit=job.fill?(relatedStandbys(state,now).length?44:24):job.daily?16:8
+ const standby=job.dry?[]:standbyParts(state,pending,now,limit)
  stats.standbyEpisodeTests=standby.length
  pending.push(...standby)
+ pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
@@ -303,27 +312,31 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.featureTests=targets.filter(t=>t.priority===-1).length
  const schedule=targets.map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
- const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),{parallel:3,timeout:16000,allowedHosts}):[]
+ const options={parallel:3,timeout:16000,allowedHosts,deadline}
+ const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
  if(reports.length!==targets.length)throw Error('Incomplete playback reports')
  const results=[]
  for(const [j,t] of schedule.entries())results[t.i]=reports[j]
 
  const firstPass=pending.map((q,i)=>({q,r:results[review.length+i]}))
- const spares=alternatives(state,firstPass,now,job.dry?0:job.daily||job.fill?20:12)
+ const spares=alternatives(state,firstPass.filter(t=>t.r?.error!=='deferred'),now,job.dry||Date.now()>=deadline?0:job.daily||job.fill?20:12)
  stats.alternativeTests=spares.length
  if(spares.length){
   const next=spares.map(newTarget)
-  const extra=await run(next,{parallel:3,timeout:16000,allowedHosts})
+  const extra=await run(next,options)
   if(extra.length!==next.length)throw Error('Incomplete backup playback reports')
   targets.push(...next);pending.push(...spares);results.push(...extra)
  }
- stats.tested=targets.length;stats.startAndSeek=results.filter(x=>x.ok).length
+ stats.deferred=results.filter(r=>r.error==='deferred').length
+ stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length)throw Error('All metadata requests failed, last publication retained')
- if(review.length>=5&&review.filter((_,i)=>results[i].ok).length===0)throw Error('Playback checks unavailable, last publication retained')
- resultExisting(state,review.map((t,i)=>({...t,r:results[i]})),stats,now)
- const tested=pending.map((q,i)=>({q,r:results[review.length+i]}))
+ const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
+ if(reviewed.length>=5&&!reviewed.some(t=>t.r?.ok))throw Error('Playback checks unavailable, last publication retained')
+ resultExisting(state,reviewed,stats,now)
+ const tested=pending.map((q,i)=>({q,r:results[review.length+i]})).filter(t=>t.r?.error!=='deferred')
+ stats.backupTests=reviewed.filter(t=>t.backup).length+tested.filter(t=>classify(t.q).tier===1).length
  stats.screened=tested.filter(t=>t.r?.frameChecks>=2).length
  stats.overlays=tested.filter(t=>t.r?.overlay===true).length
  stats.unreadable=tested.filter(t=>t.r?.error==='screenUnavailable').length
@@ -332,11 +345,12 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const saved=new Set(eligible.map(t=>t.q.ep.url))
  stats.rescued=spares.filter(q=>saved.has(q.ep.url)&&!firstGood.has(q.x.id+'|'+q.ep.key)).length
  stats.cleanTests=eligible.filter(t=>!t.r.adSignals&&t.r.width>=1920&&t.r.height>=700).length
- resultNew(state,eligible,stats,now)
+ const adopted=resultNew(state,eligible,stats,now)
+ closePilots(state,stats,tested,adopted,now)
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
- if(!job.dry)rememberFailures(state,tested,now)
- const attempted=new Set(pending.map(q=>q.ep.url))
+ if(!job.dry)rememberFailures(state,tested,now,adopted)
+ const attempted=new Set(tested.map(t=>t.q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
  // Avoid indefinite growth of the pending repair queue.
  for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
@@ -360,6 +374,8 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   const gaps=job.dry?'':('补库清单本轮检索 '+stats.backlogScanned+' 个条目。检索前待补剧季 '+stats.pendingTV+'，电影 '+stats.pendingMovies+'。')
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
    '### 采集情况','',gaps,'',
+   '备线目标已查询 '+(stats.backupSearches||0)+' / '+(stats.backupPlanned||0)+' 个，实际检测 '+stats.backupTests+' 条，因时间不足延后 '+stats.deferred+' 条。','',
+   ...Object.entries(stats.pilots||{}).map(([id,m])=>'候补来源 '+id+' · '+(m.paused?'暂停重试':'响应 '+m.responses+' / '+m.requests+'，匹配 '+m.matches+'，实测 '+m.tests+'，入库 '+m.adopted)),'',
    ...(stats.watch?['扩展榜单读取 '+stats.watch.pages+' 页，复核 '+stats.watch.lookups+' 部，确认 '+stats.watch.verified+' 部，含别名 '+stats.watch.aliases+' 部，找到 '+(stats.watch.candidates||0)+' 条新候选，资料读取异常 '+stats.watch.errors+' 次。','']:[]),
    '画面上方抽查完成 '+stats.screened+' 条，排除疑似广告横幅 '+stats.overlays+' 条，画面检查失败 '+stats.unreadable+' 条。只抽查部分时点。','',
    '合并 '+(stats.queriesSaved||0)+' 次重复检索，同轮另测 '+stats.alternativeTests+' 条备选，首选未通过后有 '+stats.rescued+' 条备选通过。候选中有 '+stats.cleanTests+' 条宽度达到 1920 且未识别出插播，含宽银幕。','',

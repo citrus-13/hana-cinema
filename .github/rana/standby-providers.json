@@ -1,0 +1,58 @@
+[
+  {
+    "line": 1,
+    "provider": "暴风资源",
+    "endpoint": "https://apibfzy.com/api.php/provide/vod/",
+    "flag": "bfzym3u8",
+    "upstreamFlag": "bfzym3u8",
+    "format": "JSON",
+    "hosts": [
+      "v.fengbao14.com",
+      "v.fengbao15.com"
+    ],
+    "checks": [
+      "36903929",
+      "36808876"
+    ]
+  },
+  {
+    "line": 101,
+    "provider": "光速资源",
+    "endpoint": "https://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8/",
+    "flag": "gsm3u8",
+    "format": "JSON",
+    "hosts": [
+      "v.gsuus.com"
+    ]
+  },
+  {
+    "line": 102,
+    "provider": "极速资源",
+    "endpoint": "https://jszyapi.com/api.php/provide/vod/from/jsm3u8/at/json",
+    "flag": "jsm3u8",
+    "format": "JSON",
+    "hosts": [
+      "vv.jisuzyv.com"
+    ]
+  },
+  {
+    "line": 103,
+    "provider": "豪华资源",
+    "endpoint": "https://hhzyapi.com/api.php/provide/vod/from/hhm3u8/at/json",
+    "flag": "hhm3u8",
+    "format": "JSON",
+    "hosts": [
+      "play.hhuus.com"
+    ]
+  },
+  {
+    "line": 104,
+    "provider": "新浪资源",
+    "endpoint": "https://api.xinlangapi.me/xinlangapi.php/provide/vod/from/xlm3u8/",
+    "flag": "xlm3u8",
+    "format": "JSON",
+    "hosts": [
+      "play.xluuss.com"
+    ]
+  }
+]

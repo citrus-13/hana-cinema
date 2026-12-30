@@ -4,7 +4,13 @@ import {compareLines} from './quality.mjs'
 
 export const providers=JSON.parse(readFileSync(new URL('./providers.json',import.meta.url)))
 export const charts=['movie','tv','fresh','showing','top250']
+// Supplemental directories may only supply an independently screened
+// second line for a known title. They cannot introduce new titles.
+export const standbyProviders=JSON.parse(readFileSync(new URL('./standby-providers.json',import.meta.url)))
+export const allProviders=[...providers,...standbyProviders]
+export const isStandbyProvider=n=>standbyProviders.some(p=>String(p.line)===String(n))
 const sourceHosts={
+  ...Object.fromEntries(standbyProviders.map(p=>[p.line,p.hosts])),
   212:['mujizybf08.com'],
   8:['bfikuncdn.com'],12:['svip.ryiplay18.com','cdn1.ryplay1.com','cdn7.ryplay7.com','svip.ryplay14.com','cdn.ryplay10.com','cdn.ryplay11.com','cdn4.ryplay4.com','cdn9.ryplay9.com','svip.ryplay15.com','svip.ryplay16.com'],
   13:['play.ly166.com:65'],15:['vod1.maowushi.com','vod2.maowushi.com','vod.guoluche.com','vod.360zyx.vip'],
@@ -118,7 +124,7 @@ export function episodic(f){
  return f.episodeCount>1&&['剧集','动漫'].includes(f.kind)
 }
 export function toLine(row,ep,num,r,at){
- return {url:ep.url,provider:String(num),label:providers.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}
+ return {url:ep.url,provider:String(num),label:allProviders.find(p=>p.line===num).provider,state:'ok',ms:Math.round(r.ms),checkedAt:at,width:r.width,height:r.height,bitrate:Math.max(0,Math.round(r.bitrate||0)),adSignals:r.adSignals}
 }
 // Within the same clean HD tier, use the reviewed edition before a latency tie-break.
 function inspectionOrder(a,b){
