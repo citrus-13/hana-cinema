@@ -69,13 +69,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/rana-stage
           key: rana-stage-v4-${{ hashFiles('catalog.json', 'items/*.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          # The final v3 data publication is the migration fallback.
-          # A delayed charts pass used its parent and cannot seed this catalog.
           restore-keys: |
             rana-stage-v4-${{ hashFiles('catalog.json', 'items/*.json') }}-
             rana-stage-v4-
-            rana-stage-v3-52823269543-1
-            rana-stage-v3-
       - name: Refresh and test playback
         id: scan
         env:

@@ -1,6 +1,6 @@
 import {shows as editions,showTiming} from './show-editions.mjs'
 import {localEditions} from './local-editions.mjs'
-import {movieTrack,audioIdentity,complementarySubjects} from './audio-editions.mjs'
+import {movieTrack,singleFeature,audioIdentity,complementarySubjects,featureHints,preferredFeature} from './audio-editions.mjs'
 import {standbyProviders,isStandbyProvider,acceptable,fits,mediaOK,onHold,digest,norm,episodeEligible} from './rules.mjs'
 import {readyRoutes,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
 import {identifySeason} from './season-backfill.mjs'
@@ -77,6 +77,10 @@ export function screenedStandby(f,ep,q,report,prior){
   report.width>=640&&report.height>=360
 }
 export function trialRows(state,f,p,row,now,seen){
+ if(p.line===251&&f?.kind==='电影'&&row?.episodes?.length===1){
+  if(row.audioEdition)return []
+  row=singleFeature(f,row,p.line)||row
+ }
  if(f?.kind==='电影'&&row?.episodes?.length===2){
   row=movieTrack(f,row,p.line)
   if(!row)return []
@@ -110,31 +114,42 @@ export function missingPilotQueries(state,queries,ordinary,now){
  const present=new Set(queries.flatMap(([,m])=>[...m.keys()]))
  const counts=new Map()
  for(const f of state.catalog.films)if(f.doubanId)counts.set(f.doubanId,(counts.get(f.doubanId)||0)+1)
- const best=new Map()
+ const best=new Map(),featureTerms=new Set()
+ const featureKey=term=>digest('feature-label-v1|'+term)
  for(const f of state.catalog.films){
   if(counts.get(f.doubanId)!==1||!eligible(state,f,now)||state.catalog.cinema?.retry?.[f.id]||
     !complementarySubjects.has(f.doubanId)&&!present.has(f.doubanId))continue
   const term=lookupTerm(target(f))
-  if(norm(term).length<2||term.length>90||stamps.has(digest(term)))continue
+  const feature=f.kind==='电影'&&featureHints.has(f.doubanId)
+  if(feature)featureTerms.add(term)
+  if(norm(term).length<2||term.length>90||stamps.has(feature?featureKey(term):digest(term)))continue
+  // The other queue contains untested candidates. A reviewed film may
+  // use a pilot slot first, leaving that other candidate as its rescue.
   const gap=state.items[f.id].filter(e=>mainPart(f,e,now)&&episodeEligible(f,e)&&readyRoutes(e,f).length===1&&
-   !ordinary.has(f.doubanId+'|'+e.key)).length
+   (feature||!ordinary.has(f.doubanId+'|'+e.key))).length
   if(!gap)continue
   const g=best.get(term)||{term,rows:new Map(),n:0,priority:0}
   g.n+=gap
   g.rows.set(f.doubanId,f)
   const known=complementarySubjects.has(f.doubanId)
-  g.priority=Math.max(g.priority,known?(f.kind==='电影'?4:3):(f.kind==='电影'?2:1))
+  g.priority=Math.max(g.priority,feature?5:known?(f.kind==='电影'?4:3):(f.kind==='电影'?2:1))
   best.set(term,g)
  }
  const ranked=[...best.values()].sort((a,b)=>b.priority-a.priority||b.n-a.n||a.term.localeCompare(b.term))
- const films=ranked.filter(g=>g.priority===4||g.priority===2)
+ const films=ranked.filter(g=>g.priority===5||g.priority===4||g.priority===2)
  const shows=ranked.filter(g=>g.priority===3||g.priority===1)
- const front=[...films.slice(0,5),...shows.slice(0,5),...films.slice(5,8),...shows.slice(5,8)]
+ // Keep the 8+8 lookup budget. A single long season can exhaust
+ // playback capacity, so take up to eight known films before it.
+ const lead=Math.max(5,Math.min(8,films.filter(g=>g.priority===5).length))
+ const front=[...films.slice(0,lead),...shows.slice(0,5),...films.slice(lead,8),...shows.slice(5,8)]
  const focus=new Set(front.map(g=>g.term))
  const order=front.map(g=>[g.term,g.rows])
  order.push(...queries.filter(([term])=>!focus.has(term)))
  return {queries:order,planned:front.length,
-  record(term){stamps.set(digest(term),now)},
+  record(term){
+   stamps.set(digest(term),now)
+   if(featureTerms.has(term))stamps.set(featureKey(term),now)
+  },
   save(){state.pilotTopics=Object.fromEntries([...stamps].sort((a,b)=>b[1]-a[1]).slice(0,512))}}
 }
 // Test a small number of new hosts in isolation. Unverified addresses are
@@ -213,7 +228,11 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
     const rows=await fetcher(p,{mode:'search',query,timeoutMs:5500})
     metrics.responses++
     if(selection)selection.record(query)
-    for(const row of rows){
+    // Some search pages list several origins for the same catalog entry.
+    // Prefer a previously reachable edition. This never skips validation.
+    const ordered=selection&&rows.length>1&&[...match.keys()].some(id=>featureHints.has(id))?
+     [...rows].sort((a,b)=>Number(preferredFeature(b))-Number(preferredFeature(a))):rows
+    for(const row of ordered){
      const f=match.get(row.subjectId)
      if(!f)continue
      const parts=trialRows(state,f,p,row,now,seen)

@@ -420,7 +420,11 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
  if(job.pairs){
   const editions=pending.filter(q=>q.showEdition)
-  review.push(...referenceChecks(state,[...editions,...pending.filter(q=>!q.showEdition)],16+editions.length))
+  const others=pending.filter(q=>!q.showEdition)
+  // Measure the exact films before spending the existing reference
+  // budget on lower-priority matches. Ordinary candidates can wait.
+  const first=others.filter(q=>q.row.audioEdition?.single)
+  review.push(...referenceChecks(state,[...editions,...first,...others.filter(q=>!q.row.audioEdition?.single)],16+editions.length))
  }
  else if(!job.dry&&pending.some(q=>q.row.audioEdition||q.showEdition)){
   const present=new Set(review.map(t=>t.l.url))
@@ -575,6 +579,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.coolingOrigins=pause.pausedHosts.size
  const tracks=tested.filter(t=>t.q.row.audioEdition)
  if(tracks.length)stats.audioEditions={tested:tracks.length,added:tracks.filter(t=>adopted.has(t.q.ep.url)).length}
+ const singles=tracks.filter(t=>t.q.row.audioEdition.single)
+ if(singles.length)stats.labeledFeatures={tested:singles.length,added:singles.filter(t=>adopted.has(t.q.ep.url)).length}
  stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
  closePilots(state,stats,tested,adopted,now)
  if(job.pairs||shared.length)rememberPairs(state,job.pairs?found.pool:shared,tested,adopted,stats)

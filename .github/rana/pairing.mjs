@@ -317,7 +317,8 @@ function seriesWindow(state,idx,rotation,found,now){
   }
   if(f.kind==='剧集'&&!f.doubanId&&idx.byTitle.get(titleID(f))===f){
    const x=target(f),term=localEditions.term(x)
-   if(term&&!terms.has(term)&&!recent.has(digest(term))&&
+   if(term)specialTerms.add(term)
+   if(term&&!terms.has(term)&&!recent.has(reviewedStamp(term))&&
       state.items[f.id].some(e=>single(state,f,e,now)&&!present.has(x.id+'|'+e.key)))reviewed.push(x)
    continue
   }

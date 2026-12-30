@@ -900,3 +900,98 @@ test('Charts and ordinary discovery persist unused cached backups without a dedi
  assert.deepEqual(dedicated.pairSearch,{unique:4,retained:rest.length})
  assert.equal(dedicated.sharedQueue,undefined)
 })
+
+test('A sole language label requires one original feature, consistent credits, audio and a measured primary',async()=>{
+ const {singleFeature,audioIdentity,confirmedTrack}=await import('./audio-editions.mjs')
+ const {trialRows,screenedStandby}=await import('./standby.mjs')
+ const s=initial(1),f=s.catalog.films[0],entry=s.items[f.id][0],site={line:251}
+ const ep={key:'1',title:'英语',url:'https://svip11.czzyplay.com/test-voice/main/index.m3u8'}
+ const row={...makeRow(s,f,sites[0]),externalId:'470001',audio:'英语',episodes:[ep]}
+ const [q]=trialRows(s,f,site,row,now,new Set())
+ assert(q?.row.audioEdition.single)
+ assert.equal(q.ep,ep)
+ assert(screenedStandby(f,entry,q))
+ assert.equal(referenceChecks(s,[q]).length,1)
+ assert(confirmedTrack(f,entry,q,good,5624))
+ assert(!confirmedTrack(f,entry,q,good,0))
+ assert(!confirmedTrack(f,entry,q,good,6913))
+ assert(!confirmedTrack(f,entry,q,{...good,frameChecks:2},5624))
+ assert(!confirmedTrack(f,entry,q,{...good,overlay:true},5624))
+ assert(!singleFeature(f,row,13))
+ for(const delta of [{episodes:[ep,ep]},{audio:'国语'},{title:'另一部'},{year:'2023'},
+    {subjectId:'1239911'},{externalId:''},{actors:'演员甲,未知'},{area:'英国'},{kind:'剧集'},
+    {episodes:[{...ep,key:'2'}]},{episodes:[{...ep,title:'国语'}]},{episodes:[{...ep,title:'预告'}]}]){
+  assert(!singleFeature(f,{...row,...delta},251))
+  assert(!audioIdentity(f,{...q.row,...delta},ep,251))
+ }
+ assert(!audioIdentity(f,q.row,{...ep,url:ep.url.replace('main','alt')},251))
+ assert(!audioIdentity(f,{...q.row,audioEdition:undefined},ep,251))
+ assert(!audioIdentity(f,{...q.row,audioEdition:{...q.row.audioEdition,other:'bogus'}},ep,251))
+ assert.equal(trialRows(s,f,site,q.row,now,new Set()).length,0)
+ assert.equal(trialRows(s,f,site,row,now,new Set([ep.url])).length,0)
+ for(const [area,region,language] of [['中国大陆','大陆','国语'],['中国台湾','台湾','国语'],['日本','日本','日语'],
+  ['韩国','韩国','韩语'],['加拿大','加拿大 / 英国','英语']]){
+  const local={...row,area:region,audio:language,episodes:[{...ep,title:language}]}
+  assert(singleFeature({...f,area},local,251))
+  assert(!singleFeature({...f,area:'其它'},local,251))
+ }
+ const animated={...row,kind:'动漫',genres:'动画',episodes:[{...ep,title:'正片'}]}
+ assert(!singleFeature(f,animated,251))
+ assert(!singleFeature({...f,genres:'动画'},{...animated,genres:'剧情'},251))
+ f.genres='动画,喜剧'
+ const [anim]=trialRows(s,f,site,animated,now,new Set())
+ assert.equal(anim.row.kind,'电影')
+ assert.equal(anim.row.audioEdition.kind,'动漫')
+ assert(confirmedTrack(f,entry,anim,good,5624))
+ assert(!singleFeature(f,{...animated,kind:'电影'},251))
+})
+
+test('One queue may check verified film leads before a large season without consuming two slots per film',async()=>{
+ const {featureHints}=await import('./audio-editions.mjs')
+ const {missingPilotQueries}=await import('./standby.mjs')
+ const s=initial(12,12),rows=s.catalog.films
+ const films=rows.filter(f=>f.kind==='电影')
+ assert(featureHints.size>=films.length)
+ for(const [i,f] of films.entries())f.doubanId=[...featureHints][i]
+ const queries=rows.filter(f=>f.kind==='剧集').map(f=>[f.title,new Map([[f.doubanId,f]])])
+ const occupied=new Set(films.map(f=>f.doubanId+'|1'))
+ const selected=missingPilotQueries(s,queries,occupied,now)
+ assert.equal(selected.planned,16)
+ assert(selected.queries.slice(0,8).every(([,m])=>[...m.values()].every(t=>t.kind==='电影')))
+ assert(selected.queries.slice(8,16).every(([,m])=>[...m.values()].every(t=>t.kind==='剧集')))
+ const first=selected.queries.slice(0,8).map(([term])=>term)
+ for(const t of first)selected.record(t)
+ selected.save()
+ const later=missingPilotQueries(s,queries,occupied,now+hour)
+ assert.equal(later.planned,12)
+ assert(!later.queries.some(([t])=>first.includes(t)))
+ assert.equal(missingPilotQueries(s,queries,occupied,now+5*hour).planned,16)
+ const f=films[1]
+ s.items[f.id][0].lines.push({...s.items[f.id][0].lines[0],provider:'8',url:'https://bfikuncdn.com/saved/index.m3u8'})
+ const full=missingPilotQueries(s,queries,occupied,now+5*hour)
+ assert(!full.queries.some(([t])=>t===f.title))
+})
+
+test('Extra film segments stay scoped to the reviewed catalog and cannot be used as playlist sources',()=>{
+ for(const n of [9,15,19]){
+  const h='xgplay'+n+'.dibgrt.com',path='https://'+h+'/sample/file.ts'
+  assert(!createRequestPolicy(allowedHosts).allows(path))
+  assert(!createRequestPolicy([...allowedHosts,...segmentHosts[19]]).allows(path))
+  assert(createRequestPolicy([...allowedHosts,...segmentHosts[251]]).allows(path))
+  assert(!mediaOK('https://'+h+'/example/index.m3u8',251))
+  assert(!createRequestPolicy([...allowedHosts,...segmentHosts[251]]).allows('https://unverified.'+h+'/sample/file.ts'))
+ }
+})
+
+test('Feature preferences are only bounded catalog lookups and never direct sources',async()=>{
+ const {featureHints,preferredFeature}=await import('./audio-editions.mjs')
+ const raw=JSON.parse(readFileSync(new URL('./standby-leads.json',import.meta.url)))
+ assert.equal(featureHints.size,Object.keys(raw.featureChecks).length)
+ for(const [id,value] of Object.entries(raw.featureChecks)){
+  assert(/^\d{5,10}$/u.test(id))
+  assert(/^[a-f0-9]{64}$/u.test(value))
+  assert(!preferredFeature({subjectId:id,episodes:[]}))
+  assert(!preferredFeature({subjectId:id,episodes:[{url:'https://svip11.czzyplay.com/unknown/new/index.m3u8'}]}))
+ }
+ assert(!preferredFeature(null))
+})
