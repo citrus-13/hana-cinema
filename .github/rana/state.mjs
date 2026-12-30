@@ -106,7 +106,7 @@ export function validate(state,base){
 // bounded cursors and subject hints. All lines must be rediscovered and retested.
 export function searchCursors(state){
  const out={}
- const rotation=['foreignSpareAfter','movieSpareAfter','seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter','spareSeriesAfter','spareMovieAfter']
+ const rotation=['batchSeriesAfter','foreignSpareAfter','movieSpareAfter','seasonAfter','episodeAfter','holeAfter','incompleteAfter','seriesAfter','airingAfter','spareSeriesAfter','spareMovieAfter']
  for(const key of ['tvBacklogAfter','filmBacklogAfter','finishAfter','qualityAfter','movieQualityAfter','movieAfter','collectionAfter','topicAfter','varietyAfter',...rotation,...rotation.map(k=>k+'Overseas')]){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value

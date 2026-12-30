@@ -1,3 +1,4 @@
+import {extraMatches} from './accelerate.mjs'
 import {priorityWindow,lookupTerm,pilotSearch} from './standby.mjs'
 import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
 import {secureJSON} from './charts.mjs'
@@ -142,7 +143,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const desired=plan.dry?[]:distinct([...wanted,...library,...repairs.slice(0,10),...pending,...follow,...upgrades,...better]).filter(x=>!tracks[x.id]&&!hot.some(h=>h.id===x.id)).slice(0,plan.daily?150:40)
  const rotation={...state}
  const large=plan.daily||plan.fill
- const focusBackups=plan.dry?null:priorityWindow(state,idx.byId,now,large)
+ const focusBackups=plan.dry?null:priorityWindow(state,idx.byId,now,large,plan.accelerate)
  const ordinary=plan.dry?[]:backupWindow(rotation,idx.byId,now,large)
  const backups=distinct([...(focusBackups?.ordered||[]),...ordinary])
  // Look up corrected season metadata by series name. Still require the
@@ -448,6 +449,14 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  // Bound both the private staging data and the amount of media fetched at each check.
  const sorted=[...queue.values()].sort((a,b)=>b.score-a.score||a.at-b.at)
  const pilot=plan.pilots&&!plan.dry?await pilotSearch(state,standbyTargets,now,stats,{fetcher,wait,large}):[]
+ if(plan.accelerate&&!plan.dry){
+  // Old deferred entries get a turn before fresh results, but only after
+  // reapplying the same expiry, hold and episode limits as the main queue.
+  const deferred=(state.batchQueue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&
+   now>=q.at&&!seen.has(q.ep.url)&&!onHold(q.ep.url))
+  state.batchQueue=extraMatches(state,[...deferred,...sorted],now,320)
+  stats.batchStored=state.batchQueue.length
+ }
  if(sorted.length<=550){state.queue=sorted;return pilot}
  // The ordinary queue limits each season to ten parts. Preserve the rest
  // of a corrected season for its one-by-one checks within the same cap.

@@ -14,7 +14,7 @@ const eligible=(s,f,now)=>f.doubanId&&f.year&&!f.credit&&selectFilm(f)&&!paidRel
 
 // Each eligible group has its own persistent position. Even on a manual
 // release, only these public identifiers can be carried to the next draft.
-export function priorityWindow(state,byId,now,large){
+export function priorityWindow(state,byId,now,large,accelerate=false){
  const pools=[[],[]]
  for(const f of state.catalog.films){
   if(!eligible(state,f,now)||byId.get(f.doubanId)?.film?.id!==f.id)continue
@@ -24,7 +24,7 @@ export function priorityWindow(state,byId,now,large){
   list.sort(order)
   const key=i?'foreignSpareAfter':'movieSpareAfter'
   const start=Math.max(0,list.findIndex(f=>f.id.localeCompare(state[key]||'')>0))
-  const limit=(large?[12,18]:[6,10])[i]
+  const limit=(accelerate?(large?[18,30]:[10,18]):(large?[12,18]:[6,10]))[i]
   return {key,rows:list.slice(start).concat(list.slice(0,start)).slice(0,limit)}
  })
  const ordered=[]
@@ -92,8 +92,8 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   if(last.until>now&&last.until<=now+3*24*hour){metrics.paused=true;continue}
   const candidates=[],cap=last.proven?(large?8:4):2
   const queries=groups.filter(([,match])=>[...match.values()].some(f=>!first.includes(f)||(p.checks||[]).includes(f.doubanId)))
-  if(p.checks)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
-  else if(queries.length)queries.push(...queries.splice(0,(p.line-101)%queries.length))
+  if(p.checks?.length)queries.sort((a,b)=>Number([...b[1].values()][0].year)-Number([...a[1].values()][0].year))
+  else if(queries.length)queries.push(...queries.splice(0,Math.abs(p.line-101)%queries.length))
   for(const [query,match] of queries.slice(0,large?8:4)){
    if(candidates.length>=cap)break
    if(metrics.requests)await wait(850)

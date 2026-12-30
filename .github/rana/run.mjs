@@ -1,3 +1,4 @@
+import {additionalChecks,saveBatch} from './accelerate.mjs'
 import {screenedStandby,mergePilots,closePilots} from './standby.mjs'
 import {seriesWindow,overseas} from './series-priority.mjs'
 import {eventLog,refreshCinema,dayInChina} from './cinema.mjs'
@@ -313,6 +314,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const deadline=Date.now()+25*60000
  const job=plan(mode,now)
  job.pilots=!job.dry
+ job.accelerate=!job.dry
  const {base,state,warm}=restore(root,cache)
  const stats={mode,warm,feeds:0,feedErrors:0,updated:[],failed:[],confirmed:0,down:0,added:0,episodes:0,upgraded:0,newLines:0}
  if(job.charts){
@@ -349,7 +351,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  const controls=job.fill?fillControls(state,review,now):[]
  const schedule=[...targets,...controls].map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
- const options={parallel:3,timeout:16000,allowedHosts,deadline}
+ const options={parallel:job.accelerate?4:3,timeout:16000,allowedHosts,deadline}
  const reports=schedule.length?await run(schedule.map(({url,provider,samples})=>({url,provider,...(samples?{samples}:{})})),options):[]
  if(reports.length!==schedule.length)throw Error('Incomplete playback reports')
  const results=[]
@@ -368,17 +370,40 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   if(extra.length!==next.length)throw Error('Incomplete backup playback reports')
   targets.push(...next);pending.push(...spares);results.push(...extra)
  }
+ // The extra pass runs only after normal first-source, maintenance and
+ // rescue checks. A congested runner can defer it without losing a line.
+ const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
+ try{checkAvailability(reviewed,controlReports)}
+ catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
+ const batch=job.accelerate&&Date.now()+35000<deadline&&stats.feeds?
+  additionalChecks(state,review,pending,now,job.fill?240:job.daily?184:140):{reviews:[],candidates:[]}
+ const more=[...batch.reviews.map(t=>({url:t.l.url,provider:t.l.provider,samples:t.samples})),...batch.candidates.map(newTarget)]
+ const moreReports=more.length?await run(more,options):[]
+ if(more.length!==moreReports.length)throw Error('Incomplete extra playback reports')
+ const batchExisting=batch.reviews.map((t,i)=>({...t,r:moreReports[i]})).filter(t=>t.r?.error!=='deferred')
+ const fresh=moreReports.slice(batch.reviews.length)
+ const batchTested=batch.candidates.map((q,i)=>({q,r:fresh[i]}))
+ const attemptedBatch=batchTested.filter(t=>t.r?.error!=='deferred')
+ stats.accelerated={planned:more.length,existing:batchExisting.length,additional:attemptedBatch.length,
+  movies:attemptedBatch.filter(t=>!t.q.x.tv).length+batchExisting.filter(t=>t.film.kind==='电影').length,
+  overseas:attemptedBatch.filter(t=>t.q.x.tv).length+batchExisting.filter(t=>overseas(t.film)).length,
+  deferred:moreReports.filter(r=>r.error==='deferred').length}
+ stats.overseasDramaTests+=stats.accelerated.overseas
+ pending.push(...batch.candidates)
+ targets.push(...more.slice(batch.reviews.length),...more.slice(0,batch.reviews.length))
+ results.push(...fresh,...moreReports.slice(0,batch.reviews.length))
  stats.deferred=results.filter(r=>r.error==='deferred').length
  stats.tested=targets.length-stats.deferred;stats.startAndSeek=results.filter(x=>x.ok).length
  stats.passedBySource=results.reduce((a,r,i)=>{const p=targets[i].provider;if(r.ok)a[p]=(a[p]||0)+1;return a},{})
  stats.probeErrors=playbackFailures(results)
  console.log('Checks',JSON.stringify(stats))
  if(!stats.feeds&&!stats.updated.length)throw Error('All metadata requests failed, last publication retained')
- const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
- checkAvailability(reviewed,controlReports)
  resultExisting(state,reviewed,stats,now)
+ // Keep backup-only failures out of the existing-source health quorum.
+ resultExisting(state,batchExisting,stats,now)
+ stats.accelerated.restored=batchExisting.filter(t=>t.l.state==='ok').length
  const tested=pending.map((q,i)=>({q,r:results[review.length+i]})).filter(t=>t.r?.error!=='deferred')
- stats.backupTests=reviewed.filter(t=>t.backup).length+tested.filter(t=>classify(t.q).tier===1).length
+ stats.backupTests=batchExisting.length+reviewed.filter(t=>t.backup).length+tested.filter(t=>classify(t.q).tier===1).length
  stats.screened=tested.filter(t=>t.r?.frameChecks>=2).length
  stats.overlays=tested.filter(t=>t.r?.overlay===true).length
  stats.unreadable=tested.filter(t=>t.r?.error==='screenUnavailable').length
@@ -388,12 +413,14 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
  stats.rescued=spares.filter(q=>saved.has(q.ep.url)&&!firstGood.has(q.x.id+'|'+q.ep.key)).length
  stats.cleanTests=eligible.filter(t=>!t.r.adSignals&&t.r.width>=1920&&t.r.height>=700).length
  const adopted=resultNew(state,eligible,stats,now)
+ stats.accelerated.added=attemptedBatch.filter(t=>adopted.has(t.q.ep.url)).length
  closePilots(state,stats,tested,adopted,now)
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
  if(!job.dry)rememberFailures(state,tested,now,adopted)
  const attempted=new Set(tested.map(t=>t.q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
+ if(job.accelerate)saveBatch(state,batchTested,attempted)
  // Avoid indefinite growth of the pending repair queue.
  for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
  state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
@@ -403,7 +430,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   state.catalog.publishedAt=Math.max(now,Date.now())
   eventLog(state,base,state.catalog.publishedAt)
  }
- stats.publish=publish;stats.queued=state.queue.length
+ stats.publish=publish;stats.queued=new Set([...state.queue,...(state.batchQueue||[])].map(q=>q.ep.url)).size
  stats.films=state.catalog.films.length
  stats.verified=state.catalog.films.filter(f=>f.verified).length
  validate(state,base)
@@ -417,6 +444,7 @@ export async function maintain(root,cache,mode,now=Date.now(),deps={}){
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
    '### 采集情况','',gaps,'',
    ...(stats.controlTests?['近期可播对照通过 '+stats.controlPassed+' / '+stats.controlTests+'，不计入补库数。','']:[]),
+   '追加试播电影 '+stats.accelerated.movies+' 部、海外剧 '+stats.accelerated.overseas+' 集，入库或复测通过 '+(stats.accelerated.added+stats.accelerated.restored)+' 条，延后 '+stats.accelerated.deferred+' 条。','',
    '备线目标已查询 '+(stats.backupSearches||0)+' / '+(stats.backupPlanned||0)+' 个，实际检测 '+stats.backupTests+' 条，因时间不足延后 '+stats.deferred+' 条。','',
    ...Object.entries(stats.pilots||{}).map(([id,m])=>'候补来源 '+id+' · '+(m.paused?'暂停重试':'响应 '+m.responses+' / '+m.requests+'，匹配 '+m.matches+'，实测 '+m.tests+'，入库 '+m.adopted)),'',
    ...(stats.watch?['扩展榜单读取 '+stats.watch.pages+' 页，复核 '+stats.watch.lookups+' 部，确认 '+stats.watch.verified+' 部，含别名 '+stats.watch.aliases+' 部，找到 '+(stats.watch.candidates||0)+' 条新候选，资料读取异常 '+stats.watch.errors+' 次。','']:[]),

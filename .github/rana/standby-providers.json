@@ -54,5 +54,53 @@
     "hosts": [
       "play.xluuss.com"
     ]
+  },
+  {
+    "line": 2,
+    "provider": "量子资源",
+    "endpoint": "https://lzzyapi.com/api.php/provide/vod/",
+    "flag": "lzm3u8",
+    "upstreamFlag": "lzm3u8",
+    "format": "JSON",
+    "hosts": [
+      "v.lzcdn27.com",
+      "v.lzv22.com",
+      "v.lfthirtytwo.com",
+      "v.cdnlz21.com",
+      "v.lzcdn31.com"
+    ],
+    "checks": [
+      "36995126",
+      "37239408"
+    ]
+  },
+  {
+    "line": 105,
+    "provider": "虎牙资源",
+    "endpoint": "https://www.huyaapi.com/api.php/provide/vod/from/hym3u8/at/json",
+    "flag": "hym3u8",
+    "format": "JSON",
+    "hosts": [
+      "1080p.huyall.com"
+    ],
+    "checks": [
+      "37660327",
+      "37228429"
+    ]
+  },
+  {
+    "line": 126,
+    "provider": "U酷影视",
+    "endpoint": "https://api.ukuapi88.com/api.php/provide/vod/",
+    "format": "JSON",
+    "hosts": [
+      "ukzy.ukubf3.com",
+      "ukzy.ukubf8.com",
+      "ukzyvod3.ukubf5.com"
+    ],
+    "checks": [
+      "37447622",
+      "38220877"
+    ]
   }
 ]
