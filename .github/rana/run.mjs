@@ -190,7 +190,7 @@ export function mediaFailureStages(targets,results){
  const out={}
  for(const [i,r] of results.entries()){
   if(r?.ok||r?.error!=='hlsError'||typeof r.mediaStage!=='string'||
-   !/^(?:manifest|level|segment|stream)-(?:missing|server|format|transport)$/.test(r.mediaStage))continue
+   !/^(?:manifest|level|segment|stream)-(?:missing|server|format|transport|response)$/.test(r.mediaStage))continue
   const p=String(targets[i]?.provider)
   if(!/^[1-9]\d{0,2}$/.test(p))continue
   const group=out[p]??={}
@@ -251,6 +251,7 @@ export function originalResults(state,review,stats,now){
  return complete.filter(t=>t.r.ok===true&&t.r.overlay===false)
 }
 export function resultExisting(state,tests,metrics,now){
+ tests=tests.filter(t=>t.r?.error!=='deferred')
  const affected=new Set()
  const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
  const quorum=tests.length>0&&tests.filter(t=>t.r?.ok).length/tests.length>=.5
@@ -537,7 +538,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const schedule=[...targets,...controls].map((t,i)=>({...t,i})).sort((a,b)=>a.priority-b.priority)
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const pause=mediaPauses(state,now)
- const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
+ const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,transportPaused:new Set(),timeout:16000,allowedHosts,segmentHosts,deadline}
+ // Only explicit denials and rate limits go into the persisted cooldown.
+ const pausedNow=()=>new Set([...pause.pausedHosts,...options.transportPaused])
  if(job.pairs&&job.publish&&!job.dry&&!deps.probe&&!deps.discover){
   const optional=await checkOptional(state,now,run,{...options,activity:{}})
   if(optional){
@@ -550,7 +553,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   stats.numbering=await correctNumbering(state,found.correction,now,run,options)
   stats.newLines+=stats.numbering.corrected*2
  }
- const replay=job.pairs&&!job.dry?transportChecks(state,now,schedule.map(t=>t.url),pause.pausedHosts):[]
+ const replay=job.pairs&&!job.dry?transportChecks(state,now,schedule.map(t=>t.url),pausedNow()):[]
  if(replay.length){
   const checks=await run(replay.map(t=>({url:t.l.url,provider:t.l.provider})),options)
   const m=settlePartners(state,replay,checks,now,verified=>resultExisting(state,verified,stats,now))
@@ -594,7 +597,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
  const leftAt=Date.now()
  const batch=job.pairs?{
-  reviews:[],candidates:remainingPairs(pairPlan.available,pending,review,pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt,true)
+  reviews:[],candidates:remainingPairs(pairPlan.available,pending,review,pausedNow(),results,leftAt-playbackStarted,deadline-leftAt,true)
  }:job.accelerate&&leftAt+35000<deadline&&stats.feeds?
   additionalChecks(state,review,pending,now,job.fill?240:job.daily?184:140):{reviews:[],candidates:[]}
  // The scheduled general refresh can also test unclaimed queued
@@ -603,14 +606,14 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(shared.length){
   const occupied=batch.reviews.length+batch.candidates.length
   const rest=remainingPairs(shared.filter(q=>!needsReference(q)),[...pending,...batch.candidates],
-   [...review,...batch.reviews],pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt-occupied*2400)
+   [...review,...batch.reviews],pausedNow(),results,leftAt-playbackStarted,deadline-leftAt-occupied*2400)
   stats.sharedQueue={available:shared.length,selected:rest.length}
   batch.candidates.push(...rest)
  }
  const spareLimit=stats.feeds?seasonHeadroom(job,results,deadline-Date.now(),batch.reviews.length+batch.candidates.length):0
  if(spareLimit){
   const extra=catalogSeasons.spare(state,[...(state.batchQueue||[]),...state.queue],now,spareLimit,{
-   pending:[...pending,...batch.candidates],reviews:[...review,...batch.reviews],paused:pause.pausedHosts})
+   pending:[...pending,...batch.candidates],reviews:[...review,...batch.reviews],paused:pausedNow()})
   if(extra.length){
    stats.seasonTopUp=extra.length
    batch.candidates.push(...extra)
@@ -661,7 +664,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.rescued=spares.filter(q=>saved.has(q.ep.url)&&!firstGood.has(q.x.id+'|'+q.ep.key)).length
  stats.cleanTests=eligible.filter(t=>!t.r.adSignals&&t.r.width>=1920&&t.r.height>=700).length
  const originals=job.pairs?primaryChecks(state,eligible,now,deadline-Date.now(),
-  [...targets,...controls].map(t=>t.url),pause.pausedHosts):[]
+  [...targets,...controls].map(t=>t.url),pausedNow()):[]
  if(originals.length){
   const primary=await run(originals.map(t=>({url:t.l.url,provider:t.l.provider})),options)
   if(primary.length!==originals.length)throw Error('Incomplete primary playback reports')
@@ -774,7 +777,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(job.pairs&&!job.dry&&Date.now()+95000<deadline){
   const skip=[...targets,...controls].map(t=>t.url).concat([...originals,...replay].map(t=>t.l.url))
   if(stats.pairedEpisodes)skip.push(...tested.filter(t=>t.q.showEdition).map(t=>t.q.ep.url))
-  const partners=partnerChecks(state,now,deadline-Date.now(),skip,pause.pausedHosts)
+  const partners=partnerChecks(state,now,deadline-Date.now(),skip,pausedNow())
   if(partners.length){
    const results=await run(partners.map(t=>({url:t.l.url,provider:t.l.provider})),options)
    stats.partners=settlePartners(state,partners,results,now,verified=>resultExisting(state,verified,stats,now))

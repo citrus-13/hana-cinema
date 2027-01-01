@@ -231,7 +231,8 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
             const stage = /^manifest/i.test(data.details) ? 'manifest' : /^level/i.test(data.details) ? 'level' :
               /^frag/i.test(data.details) ? 'segment' : 'stream'
             const reason = status === 410 || status === 404 ? 'missing' : status >= 500 && status < 600 ? 'server' :
-              /parsing|codec|incompatible/i.test(data.details) ? 'format' : 'transport'
+              /parsing|codec|incompatible/i.test(data.details) ? 'format' :
+              stage === 'manifest' && status > 0 ? 'response' : 'transport'
             mediaStage = stage + '-' + reason
             void finish('hlsError')
           }
@@ -351,12 +352,26 @@ async function probeOne(browser, target, policy, bundle, timeout) {
   }
 }
 
+const manifestDisconnected = r => r?.ok === false && r.error === 'hlsError' && r.mediaStage === 'manifest-transport'
+
+// A shared outage is inconclusive for both existing and proposed routes.
+// Keep confirmed results (including HTTP errors) and the original order.
+export function deferTransportFailures(queue,results,transportPaused,activity){
+  if(!transportPaused.size)return
+  for(const {target,index} of queue){
+    if(manifestDisconnected(results[index])&&transportPaused.has(new URL(target.url).hostname)){
+      results[index]=fail('deferred')
+      activity.transportFailures=(activity.transportFailures||0)+1
+    }
+  }
+}
+
 // Keep independent origins moving even when a season is served by one host.
 // The limit is per playback, not per HLS fragment. Keep indices aligned with
 // callers; mutable counters never contain addresses or browser data.
-export async function playQueue(queue,parallel,check,activity={},pause=new Set()){
+export async function playQueue(queue,parallel,check,activity={},pause=new Set(),transportPaused=new Set()){
   const lanes=integer(parallel,3,1,5)
-  const hosts=new Map(),sources=new Map()
+  const hosts=new Map(),sources=new Map(),streaks=new Map()
   const pending=queue.map(entry=>({...entry,host:new URL(entry.target.url).hostname,source:String(entry.target.provider)}))
   let active=0
   const count=(table,key,n)=>table.set(key,(table.get(key)||0)+n)
@@ -365,9 +380,10 @@ export async function playQueue(queue,parallel,check,activity={},pause=new Set()
       const i=pending.findIndex(t=>(hosts.get(t.host)||0)<2&&(sources.get(t.source)||0)<2)
       if(i<0)return
       const {target,index,host,source}=pending.splice(i,1)[0]
-      if(pause.has(host)){
+      if(pause.has(host)||transportPaused.has(host)){
+        const key=pause.has(host)?'throttled':'transportDeferred'
         await check(target,index,true)
-        activity.throttled=(activity.throttled||0)+1
+        activity[key]=(activity[key]||0)+1
         continue
       }
       active++
@@ -378,6 +394,19 @@ export async function playQueue(queue,parallel,check,activity={},pause=new Set()
       try{
         const result=await check(target,index,false)
         if(result?.error==='accessDenied'||result?.error==='rateLimited')pause.add(host)
+        if(!result||result.error==='deferred'||transportPaused.has(host))continue
+        if(!manifestDisconnected(result)){
+          streaks.delete(host)
+          continue
+        }
+        // Query tokens can differ on repeated visits to one playlist.
+        const paths=streaks.get(host)||new Set()
+        paths.add(new URL(target.url).pathname)
+        streaks.set(host,paths)
+        if(paths.size>=6){
+          transportPaused.add(host)
+          activity.transportOrigins=(activity.transportOrigins||0)+1
+        }
       }finally{
         count(hosts,host,-1);count(sources,source,-1);active--
       }
@@ -386,7 +415,7 @@ export async function playQueue(queue,parallel,check,activity={},pause=new Set()
   await Promise.all(Array.from({length:Math.min(queue.length,lanes)},lane))
 }
 
-export async function probeBatch(targets, { parallel = 3, activity = {}, pausedHosts = new Set(), segmentHosts = {}, timeout = 14000, deadline = Infinity, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
+export async function probeBatch(targets, { parallel = 3, activity = {}, pausedHosts = new Set(), transportPaused = new Set(), segmentHosts = {}, timeout = 14000, deadline = Infinity, chromePath = process.env.CHROME_BIN, allowedHosts = [] } = {}) {
   if (!Array.isArray(targets)) return []
   if (!targets.length) return []
   let policy
@@ -427,12 +456,13 @@ export async function probeBatch(targets, { parallel = 3, activity = {}, pausedH
       const result=await probeOne(browser,{url:target.url,provider:target.provider,samples},archivePolicy(target)||scopes.get(String(target.provider))||policy,bundle,allowance)
       results[index]=await inspectCandidate(result,samples,reader)
       return results[index]
-    },activity,pausedHosts)
+    },activity,pausedHosts,transportPaused)
   } catch {
     for (const { index } of queue) if (results[index].error === 'invalidTarget') results[index] = fail('browserUnavailable')
   } finally {
     if (browser) await browser.close().catch(() => {})
     if (reader) await reader.close()
   }
+  deferTransportFailures(queue,results,transportPaused,activity)
   return results
 }
