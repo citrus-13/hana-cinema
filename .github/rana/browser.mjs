@@ -334,8 +334,14 @@ async function probeOne(browser, target, policy, bundle, timeout) {
     if (archive && result?.ok) result.bands = pictures
     if (!result || ![result.width, result.height, result.adSignals, result.bitrate, result.ms, result.duration].every(Number.isFinite)
       || result.ok && (!result.width || !result.height || result.duration <= 0)) return fail('invalidProbeResult')
-    if (result.ok && observed && result.adSignals === observed.count && Math.abs(result.duration - observed.duration) <= 1)
-      result.measuredIntervals = observed
+    if (observed && result.adSignals === observed.count) {
+      if (result.ok && Math.abs(result.duration - observed.duration) <= 1) result.measuredIntervals = observed
+      // Only a comparison of two new routes may use this duration. The
+      // interrupted stream is still a failure and earns no playback credit.
+      else if (result.ok === false && result.error === 'hlsError' &&
+        ['segment-server', 'segment-transport'].includes(result.mediaStage))
+        result.interruptedTimeline = observed
+    }
     return result
   } catch { return fail(blocked ? 'blockedRequest' : 'browserProbeFailed') }
   finally {

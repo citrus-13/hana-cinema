@@ -1,0 +1,125 @@
+import {readFileSync} from 'node:fs'
+import {digest,acceptable,episodeEligible,flagged,mediaOK,onHold,checkPlayback,differentCut} from './rules.mjs'
+import {paidRelease,mainPart,readyRoutes,distinctOrigin} from './coverage.mjs'
+import {excluded} from './selection.mjs'
+
+// These three old cards have no local subject number. Each edition has
+// a verified 6- or 8-part timeline. The two hosts carry the same cut.
+// Never apply this map to a remake, a conflicting card or an unreviewed episode.
+const seasons=new Map([
+ ['63c3dacbf2c3af08d0d9',['35196946','2024',8,'10']],
+ ['1776cae4774466c5baa8',['38521091','2026',6,'19']],
+ ['aaba21f216775d88bdde',['37896801','2026',6,'19']]
+])
+const sites=[22,23],hour=3600000
+const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+const rowKey=(id,num,row)=>digest(JSON.stringify([id,num,row.externalId,row.subjectId,row.kind,row.title,row.year,row.area,row.actors,
+ row.director,row.audio,row.genres,row.alias]))
+const approved=(p,i)=>p?.key===String(i+1)&&['第'+(i+1)+'集','第'+(i+1)+'集完结'].includes(p.title)
+
+export function bindCatalogSeasons(list){
+ if(!Array.isArray(list)||list.length>seasons.size||!list.length)throw Error('Missing season map')
+ const cards=new Map(),addresses=new Set(),codes=new Set()
+ for(const c of list){
+  const found=seasons.get(c?.id)
+  if(!found||cards.has(c.id)||c.subject!==found[0]||c.original!==found[3]||
+    c.parts?.length!==found[2]||!hash(c.old)||c.sources?.length!==2||!Array.isArray(c.anchors)||
+    c.anchors.some(([i,p])=>!Number.isInteger(i)||i<0||i>=found[2]||!sites.includes(p))||
+    new Set(c.anchors.map(a=>a[0])).size<2)throw Error('Invalid season map')
+  for(const [i,t] of c.sources.entries()){
+   const key=sites[i]+'|'+t.code
+   if(!/^\d{4,9}$/.test(t.code)||codes.has(key)||!hash(t.binding))throw Error('Invalid season record')
+   codes.add(key)
+  }
+  for(const [a,b,sec] of c.parts){
+   if(!hash(a)||!hash(b)||a===b||addresses.has(a)||addresses.has(b)||
+     !Number.isInteger(sec)||sec<2250||sec>4000)throw Error('Invalid reviewed episode')
+   addresses.add(a);addresses.add(b)
+  }
+  cards.set(c.id,c)
+ }
+ function current(s,c){
+  if(!c)return
+  const f=s.catalog.films.find(t=>t.id===c.id),items=s.items[c.id]
+  if(!f||f.credit||f.doubanId||f.kind!=='剧集'||excluded(f)||paidRelease(f)||f.year!==seasons.get(c.id)[1]||
+     s.catalog.films.some(t=>t.doubanId===c.subject||t.id!==c.id&&t.year===f.year&&t.title===f.title&&t.kind===f.kind)||
+     f.episodeCount!==c.parts.length||items?.length!==c.parts.length)return
+  const local=[]
+  for(const [i,e] of items.entries()){
+   const line=e.lines.find(l=>l.provider===c.original)
+   if(e.key!==String(i+1)||e.title!=='第'+String(i+1).padStart(2,'0')+'集'||!line)return
+   local.push(digest(line.url))
+  }
+  if(digest(JSON.stringify([f.id,f.title,f.year,f.area,f.actors,f.director,f.alias,f.genres,local]))!==c.old)return
+  for(const [i,p] of c.anchors){
+   if(!readyRoutes(items[i],f).some(l=>l.provider===String(p)&&mediaOK(l.url,p)&&
+      digest(l.url)===c.parts[i][sites.indexOf(p)]))return
+  }
+  return {f,items}
+ }
+ function gaps(s,c,site,now){
+  const v=current(s,c),slot=sites.indexOf(site)
+  if(!v||slot<0)return []
+  const indices=[]
+  for(const [i,e] of v.items.entries()){
+   const pin=c.parts[i][slot]
+   if(!mainPart(v.f,e,now)||paidRelease(e)||!episodeEligible(v.f,e)||readyRoutes(e,v.f).length>1||
+     e.lines.some(l=>digest(l.url)===pin)||s.overlayHits?.[pin]>now-336*hour||
+     s.failedParts?.[pin]>now-24*hour||s.probeRetry?.[pin]>now)continue
+   indices.push(i)
+  }
+  return indices
+ }
+ function valid(c,site,row,ep,i,now){
+  const slot=sites.indexOf(site),rec=c.sources[slot]
+  return rec&&row?.externalId===rec.code&&row.kind==='剧集'&&row.year===seasons.get(c.id)[1]&&
+   (site===23?row.subjectId===c.subject:!row.subjectId)&&rowKey(c.id,site,row)===rec.binding&&
+   !row.audioEdition&&!excluded(row)&&!paidRelease(row)&&!differentCut(row,site)&&approved(ep,i)&&
+   !paidRelease(ep)&&mainPart(row,ep,now)&&!flagged(row,ep)&&mediaOK(ep.url,site)&&!onHold(ep.url)&&
+   digest(ep.url)===c.parts[i][slot]&&(!ep.title.endsWith('完结')||i===c.parts.length-1)&&
+   acceptable({...row,episodes:[ep]},site)
+ }
+ function request(s,site,now){
+  if(!sites.includes(site)||s.catalogSeasonAt?.[site]>now-6*hour)return
+  const ids=[...cards.values()].filter(c=>gaps(s,c,site,now).length).map(c=>c.sources[sites.indexOf(site)].code)
+  if(ids.length)return {mode:'detail',ids,catalogSeason:true}
+ }
+ function collect(s,site,rows,now){
+  const plan=request(s,site,now)
+  if(!plan)return []
+  const out=[]
+  for(const c of cards.values()){
+   const rec=c.sources[sites.indexOf(site)]
+   if(!plan.ids.includes(rec.code))continue
+   const matches=rows.filter(t=>t.externalId===rec.code)
+   if(matches.length!==1)continue
+   const row=matches[0],v=current(s,c)
+   if(!v||!Array.isArray(row.episodes)||row.episodes.length!==c.parts.length||
+      !row.episodes.every((p,i)=>valid(c,site,row,p,i,now)))continue
+   const {f,items}=v
+   const {externalId,subjectId,kind,title,year,area,actors,director,audio,genres,alias}=row
+   const info={externalId,subjectId,kind,title,year,area,actors,director,audio,genres,alias}
+   for(const i of gaps(s,c,site,now)){
+    const ep=row.episodes[i],current=readyRoutes(items[i],f)
+    if(current.some(l=>!distinctOrigin(l,{provider:site,url:ep.url})))continue
+    out.push({catalogSeason:true,group:current.length?'general':'missing',score:current.length?77:109,
+     x:{id:'local-'+c.id,localId:c.id,title:f.title,year:f.year,tv:true},num:site,at:now,row:info,
+     ep:{key:ep.key,title:ep.title,url:ep.url}})
+   }
+  }
+  return out
+ }
+ function accepts(s,q,r,now){
+  const c=cards.get(q?.x?.localId),v=current(s,c),i=Number(q?.ep?.key)-1
+  if(!v||q.catalogSeason!==true||q.seasonRepair||q.legacyRescue||q.reviewedMovie||q.showEdition||q.episodeCut||
+     !['missing','general'].includes(q.group)||q.x.id!=='local-'+c.id||q.x.title!==v.f.title||
+     q.x.tv!==true||q.x.year!==v.f.year||!Number.isSafeInteger(q.at)||q.at>now||now-q.at>=36*hour||
+     !gaps(s,c,q.num,now).includes(i)||!valid(c,q.num,q.row,q.ep,i,now)||
+     !checkPlayback(r,'剧集')||r.width<640||r.height<360||r.overlay!==false||r.frameChecks!==3||r.adSignals!==0||
+     Math.abs(c.parts[i][2]-r.duration)>3)return false
+  return readyRoutes(v.items[i],v.f).every(l=>distinctOrigin(l,{provider:q.num,url:q.ep.url})&&
+   new URL(l.url).pathname!==new URL(q.ep.url).pathname)
+ }
+ return {request,collect,accepts}
+}
+export const catalogSeasons=bindCatalogSeasons(JSON.parse(readFileSync(new URL('./catalog-seasons.json',import.meta.url))))

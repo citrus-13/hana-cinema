@@ -1,7 +1,9 @@
 import {shortCuts,shortFeature,checkOptional} from './optional-feature.mjs'
+import {catalogSeasons} from './catalog-seasons.mjs'
 import {seasonRecovery} from './season-recovery.mjs'
 import {episodeCuts} from './episode-cuts.mjs'
 import {releaseCheck} from './runtime-review.mjs'
+import {recoverPaired} from './paired-episodes.mjs'
 import {recoverReferences} from './reference-recheck.mjs'
 import {singleReport} from './single-report.mjs'
 import {cuts} from './feature-cuts.mjs'
@@ -343,6 +345,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   }
   if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'&&!q.showEdition||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
+  if(q.catalogSeason&&!catalogSeasons.accepts(state,q,r,now))continue
   if(q.seasonRepair&&!seasonRecovery.accepts(state,q,r,now))continue
   if(x.localId&&!entry&&q.seasonRepair!==true)continue
   const reference=q.runtimeReview?releaseCheck.anchor(f,entry):entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
@@ -439,7 +442,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.legacyRescue||q.seasonRepair||q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.catalogSeason||q.legacyRescue||q.seasonRepair||q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)||q.animatedStandby?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -675,6 +678,35 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ if(job.pairs&&!job.dry){
+  const recovery=await recoverPaired(state,references,found.pool,tested,adopted,now,run,options)
+  if(recovery){
+   const {extras,stats:paired}=recovery
+   const reports=extras.map(t=>t.r)
+   stats.pairedEpisodes={...paired,errors:playbackFailures(reports)}
+   stats.newLines+=paired.added
+   stats.pairLines=(stats.pairLines||0)+paired.added
+   stats.tested+=extras.length
+   stats.backupTests+=extras.length
+   stats.overseasDramaTests+=extras.length
+   stats.startAndSeek+=reports.filter(r=>r.ok).length
+   stats.screened+=reports.filter(r=>r.frameChecks>=2).length
+   stats.overlays+=reports.filter(r=>r.overlay===true).length
+   stats.unreadable+=reports.filter(r=>r.error==='screenUnavailable').length
+   for(const {q,r} of extras){
+    if(r.ok)stats.passedBySource[q.num]=(stats.passedBySource[q.num]||0)+1
+    if(adopted.has(q.ep.url)){
+     saved.add(q.ep.url)
+     if(r.width>=1920&&r.height>=700)stats.cleanTests++
+    }
+   }
+   for(const [key,n] of Object.entries(stats.pairedEpisodes.errors))stats.probeErrors[key]=(stats.probeErrors[key]||0)+n
+   tested.push(...extras)
+  }
+ }
+ const editionsBySeason=tested.filter(t=>t.q.catalogSeason)
+ if(editionsBySeason.length)stats.catalogSeasons={tested:editionsBySeason.length,added:editionsBySeason.filter(t=>adopted.has(t.q.ep.url)).length,
+  errors:playbackFailures(editionsBySeason.map(t=>t.r))}
  const legacySeason=tested.filter(t=>t.q.legacyRescue)
  if(legacySeason.length)stats.legacySeason={tested:legacySeason.length,added:legacySeason.filter(t=>adopted.has(t.q.ep.url)).length,
   errors:playbackFailures(legacySeason.map(t=>t.r))}
@@ -722,6 +754,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(years.length)stats.yearEditions={tested:years.length,added:years.filter(t=>adopted.has(t.q.ep.url)).length}
  if(job.pairs&&!job.dry&&Date.now()+95000<deadline){
   const skip=[...targets,...controls].map(t=>t.url).concat([...originals,...replay].map(t=>t.l.url))
+  if(stats.pairedEpisodes)skip.push(...tested.filter(t=>t.q.showEdition).map(t=>t.q.ep.url))
   const partners=partnerChecks(state,now,deadline-Date.now(),skip,pause.pausedHosts)
   if(partners.length){
    const results=await run(partners.map(t=>({url:t.l.url,provider:t.l.provider})),options)

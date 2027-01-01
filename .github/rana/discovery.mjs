@@ -1,3 +1,4 @@
+import {catalogSeasons} from './catalog-seasons.mjs'
 import {seasonRecovery} from './season-recovery.mjs'
 import {extraMatches} from './accelerate.mjs'
 import {priorityWindow,lookupTerm,pilotSearch} from './standby.mjs'
@@ -73,7 +74,7 @@ export function lookup(catalog){
 export function groupRequests(jobs){
  const batches=new Map()
  for(const task of jobs){
-  const key=task.mode==='latest'?'page:'+task.page:'title:'+task.query
+  const key=task.mode==='latest'?'page:'+task.page:task.mode==='detail'?'detail:'+task.ids.join(','):'title:'+task.query
   if(!batches.has(key))batches.set(key,[])
   batches.get(key).push(task)
  }
@@ -266,6 +267,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   if(!plan.dry)jobs.push({mode:'latest',page:2})
   const repair=large&&!plan.dry&&seasonRecovery.lookup(state,p.line,now)
   if(repair)jobs.push({mode:'search',query:repair,seasonRepair:true})
+  const detail=large&&!plan.dry&&catalogSeasons.request(state,p.line,now)
+  if(detail)jobs.push(detail)
   // One lookup serves all selected seasons of the same family. Do not lose
   // the entire standby lane to failures in unrelated chart or latest queries.
   for(const x of standbyTargets)jobs.push({mode:'search',query:x.localId?queryFor(x):lookupTerm(x),target:x,standby:true})
@@ -292,6 +295,15 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    report.requests++
    try{
     const rows=await fetcher(p,{...(tasks.find(t=>t.movie||t.family)||tasks[0]),timeoutMs:7500})
+    if(tasks[0].catalogSeason){
+     const verified=catalogSeasons.collect(state,p.line,rows,now)
+     state.catalogSeasonAt??={}
+     state.catalogSeasonAt[p.line]=now
+     for(const q of verified){
+      if(seen.has(q.ep.url)||!retryable(q.ep)||queue.has(q.ep.url))continue
+      queue.set(q.ep.url,q);collected++
+     }
+    }
     if(tasks.some(t=>t.seasonRepair)){
      state.seasonReviewAt??={}
      state.seasonReviewAt[p.line]=now
@@ -300,7 +312,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     if(rows.length)report.nonempty++
     if(rows.length&&tasks[0].mode==='latest')requested.add(p.line)
     for(const task of tasks)if(task.tracked)searched.add(task.target.id)
-    for(const task of tasks)for(const raw of rows){
+    for(const task of tasks)if(!task.catalogSeason)for(const raw of rows){
      if(paidRelease(raw)||excluded(raw))continue
      const row=['综艺','剧集'].includes(raw.kind)?{...raw,episodes:raw.episodes.filter(e=>mainPart(raw,e,now))}:raw
      if(!acceptable(row,p.line)||task.comedy&&(!comedy(row)||!recent(row,now)))continue
