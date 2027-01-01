@@ -55,9 +55,10 @@ function singleProof(f,row,num,ep,kind){
     !mediaOK(ep.url,num)||onHold(ep.url)||flagged(f,ep)||!episodeEligible(f,ep)||!acceptable(row,num))return
  if(kind==='动漫'&&(!/动画|动漫/u.test(f.genres||'')||!/动画|动漫/u.test(row.genres||'')))return
  const areas=territories(row.area),same=[...territories(f.area)].filter(a=>areas.has(a)),language=spoken.get(ep.title)
- if(!same.length)return
+ const reviewed=!same.length&&cuts.originalEnglish(f,num,row,ep)
+ if(!same.length&&!reviewed)return
  if(language){
-  if(row.audio!==ep.title||!same.some(a=>language.has(a)))return
+  if(row.audio!==ep.title||!reviewed&&!same.some(a=>language.has(a)))return
  }else if(kind!=='动漫'||ep.title!=='正片')return
  const cast=actors(row.actors)
  if([...actors(f.actors)].filter(a=>cast.has(a)).length<2)return

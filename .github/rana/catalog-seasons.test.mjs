@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {digest} from './rules.mjs'
+import {digest,plan} from './rules.mjs'
 import {bindCatalogSeasons} from './catalog-seasons.mjs'
-import {groupRequests} from './discovery.mjs'
+import {groupRequests,reviewSeasonListings} from './discovery.mjs'
 import {newTarget} from './run.mjs'
 const now=Date.parse('2027-01-01T14:00:00Z')
 const spec=JSON.parse(readFileSync(new URL('./catalog-seasons.json',import.meta.url)))
@@ -118,4 +118,13 @@ test('a later episode can be verified first without renumbering gaps or acceptin
  assert(api.collect(s,23,[listings[1]],now).some(t=>t.ep.key==='18'&&t.group==='general'))
  original.at(-1).lines[0].url=listings[0].episodes[16].url
  assert(!api.request(s,22,now))
+})
+
+test('Revisit known gaps during discovery without widening chart, publication or pair jobs',()=>{
+ for(const mode of ['fill','daily','bootstrap','discover','charts','pairs','check','publish']){
+  const job=plan(mode,now)
+  assert.equal(reviewSeasonListings({...job,accelerate:true}),['fill','daily','bootstrap','discover'].includes(mode))
+  assert.equal(reviewSeasonListings(job),['fill','daily','bootstrap'].includes(mode))
+  assert(!reviewSeasonListings({...job,dry:true,accelerate:true}))
+ }
 })

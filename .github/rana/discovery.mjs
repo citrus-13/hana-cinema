@@ -267,7 +267,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   if(!plan.dry)jobs.push({mode:'latest',page:2})
   const repair=large&&!plan.dry&&seasonRecovery.lookup(state,p.line,now)
   if(repair)jobs.push({mode:'search',query:repair,seasonRepair:true})
-  const detail=large&&!plan.dry&&catalogSeasons.request(state,p.line,now)
+  const detail=reviewSeasonListings(plan)&&catalogSeasons.request(state,p.line,now)
   if(detail)jobs.push(detail)
   // One lookup serves all selected seasons of the same family. Do not lose
   // the entire standby lane to failures in unrelated chart or latest queries.
@@ -508,6 +508,13 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  state.queue=[...keep,...features,...pick(sorted.filter(q=>!retained.has(q)&&!features.includes(q)),550-keep.length-features.length,state)]
  return pilot
 }
+// Scheduled discovery can revisit specific gaps without waiting for the
+// daily scan. The existing per-listing timer and provider cooldown still
+// apply. A single detail request per provider covers all eligible seasons.
+export function reviewSeasonListings(plan){
+ return !plan.dry&&!plan.pairs&&!!(plan.fill||plan.daily||plan.discover&&plan.accelerate&&!plan.charts)
+}
+
 export function takeCandidates(state,limit){
  // Reserve at most two of the normal slots for freshly identified longer
  // cuts. Small or read-only probes and all other queue ordering are unchanged.

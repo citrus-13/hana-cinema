@@ -81,3 +81,16 @@ test('The bilingual Korean title is bound to the reviewed feature and reference 
   assert.throws(()=>featureCuts([{...a,...change}]))
  }
 })
+
+test('A feature with no country match needs the full reviewed English listing',()=>{
+ const a=cuts.lookup(251,{externalId:'106458'})
+ assert.equal(a.subject,'1428007')
+ assert.equal(a.title,a.label)
+ assert.equal(a.seconds,14151)
+ assert.equal(a.reference,14210)
+ for(const change of [{code:'106459'},{site:23},{subject:'3133333'},{title:'同名',label:'同名'},{reference:14151},{seconds:14210}]){
+  assert.throws(()=>featureCuts([{...a,...change}]))
+ }
+ assert(!cuts.originalEnglish(f,251,{...row,externalId:a.code,area:'其它',audio:'英语'},{...ep,title:'英语'}))
+ assert(!cuts.originalEnglish(f,251,row,ep))
+})

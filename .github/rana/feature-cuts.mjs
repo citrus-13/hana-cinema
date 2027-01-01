@@ -14,12 +14,16 @@ const festival=a=>a.site===27&&a.code==='144153'&&a.subject==='33432655'
 // cannot substitute for the live primary measurement in verified().
 const chaser=a=>a.site===27&&a.code==='150794'&&a.subject==='3006309'&&
  a.title==='追击者'&&a.label==='追击者 추격자'&&a.seconds===7341&&a.reference===7380
+// Arrow lists an original English track. Only this listing has an
+// independently checked audio label despite missing country information.
+const ludwig=a=>a?.site===251&&a.code==='106458'&&a.subject==='1428007'&&
+ a.title==='路德维希'&&a.label===a.title&&a.seconds===14151&&a.reference===14210
 export function featureCuts(records){
  const index=new Map()
  for(const a of records){
   const key=a.site+'|'+a.code
   if(index.has(key)||![8,15,23,251].includes(a.site)&&!festival(a)&&!chaser(a)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
-    !/^[1-9]\d{4,9}$/.test(a.subject)||!a.title||!a.label||a.title===a.label||
+    !/^[1-9]\d{4,9}$/.test(a.subject)||!a.title||!a.label||a.title===a.label&&!ludwig(a)||
     ![a.pin,a.main].every(v=>/^[a-f0-9]{64}$/.test(v))||
     ![a.seconds,a.reference].every(v=>Number.isSafeInteger(v)&&v>=3600&&v<28800)||
     Math.abs(a.seconds-a.reference)>120)throw Error('Invalid reviewed feature metadata')
@@ -53,6 +57,10 @@ export function featureCuts(records){
    Number.isFinite(r.duration)&&Math.abs(r.duration-a.seconds)<=3&&Number.isFinite(prior)&&prior>=3600&&
    Math.abs(prior-a.reference)<=a.reference*.05&&Math.abs(prior-r.duration)<=prior*.05
  }
- return {lookup,agrees,verified}
+ function originalEnglish(f,site,row,ep){
+  return ludwig(lookup(site,row))&&ep?.title==='英语'&&row?.audio==='英语'&&row.area==='其它'&&
+   f?.year==='1973'&&row.director===f.director&&agrees(f,site,row,ep)
+ }
+ return {lookup,agrees,verified,originalEnglish}
 }
 export const cuts=featureCuts(rows)
