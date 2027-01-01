@@ -1,0 +1,106 @@
+{
+  "id": "5c59c50600e6ea168e98",
+  "title": "美味的校餐第4季",
+  "name": "美味的校餐第四季",
+  "year": "2026",
+  "area": "日本",
+  "subject": "38422790",
+  "term": "美味的校餐",
+  "total": 10,
+  "editions": [
+    {
+      "site": 8,
+      "code": "70710",
+      "binding": "fbee32331725255586e29cbf89f206588d543a72957e946b04b92cdda18c47e2",
+      "parts": [
+        [
+          "73c6b963d760246ac23e7a42186157a42869886b783f60ef55b68bb4cccd03b4",
+          0
+        ],
+        [
+          "1b29231d5e817abe05da2af66e99ef321b40cff473688ef7774760c0565a3d0e",
+          0
+        ],
+        [
+          "48840c0a64b3ca663c439322d011826ef6b7a5124324090b9225f7e2bc346ab4",
+          1529
+        ],
+        [
+          "acef7231352a98aaaf27df1565174642288b6e0e9189c2bcb35b9a9b11da51d3",
+          1529
+        ],
+        [
+          "fc3689325662b25aa5b7702f3fb7a067a401126224324bd14b6406088b2523c8",
+          1529
+        ],
+        [
+          "ffd62cc4046ff1f8422757ddd7f6f8a845e53a5750917b3cd29b18aff75774b1",
+          1529
+        ],
+        [
+          "c3ff0f23ca0d15812d95421253058e4dd55e20d52a17a25965a628e4b7c57953",
+          1529
+        ],
+        [
+          "3aacd3d444b106c9a243a73fb41523e97e1f1bbd0a666c844726e5ae46bad8a8",
+          1529
+        ],
+        [
+          "aa60556b208331285c9e5a9365826124db3ebdee431d3f85163b11eb3f2fb292",
+          1529
+        ],
+        [
+          "d1880bd54094c6750bdc054aab0d6789175d53ee95c01faaf70fb29fa30a1d6b",
+          1529
+        ]
+      ]
+    },
+    {
+      "site": 13,
+      "code": "87050",
+      "binding": "ea44549b28153a779d9b9014bec24c1aabbe8771adb9ab950b346eb71ea819e0",
+      "parts": [
+        [
+          "a8426fc2b3a35f9ef27cd8887a48e44adce03dcedc25a3c0ee3f9aa4e00b11b4",
+          0
+        ],
+        [
+          "3c32183b6eaa9b82d52f4f4286994e525f4df763188a1ac721912274783c3476",
+          0
+        ],
+        [
+          "20d732d878205e4b9240ba9a9adafecc33ee0c2a488f94231dbd61f8aa34cdc4",
+          1494
+        ],
+        [
+          "e0a2cceaec34d6d0f649cd9a7fe85c3c69f41ee6f4f8b6138bc27ebb6ab43d4f",
+          1493
+        ],
+        [
+          "96147a9d0ede6463c3c3799d8b3959b6302480c871be92f540218f6b2ca3ce04",
+          1494
+        ],
+        [
+          "9e5c7f3e9f8ee8f775cbc3ef634d162660d483bb184471ecec7065c6e7cb7e20",
+          1494
+        ],
+        [
+          "70b0dc3ab36873190f0789a800d7939dbf0a09d882b58789ea91f898d33cf6dc",
+          1494
+        ],
+        [
+          "5f5e6b9516d735d6c61b313835653e67f90f50271ec67eafbe2dfdb8a6426c22",
+          1494
+        ],
+        [
+          "9ede05c868e0fef1705e969da366545fba8d7a9ebdd9e709d6e079a1e825702b",
+          1494
+        ],
+        [
+          "90b30a5d4958ecf100ea1973e509a7f4caab2b25f85c9dfb646894f04a3720b5",
+          1494
+        ]
+      ]
+    }
+  ]
+}

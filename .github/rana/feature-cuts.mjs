@@ -7,11 +7,14 @@ import {excluded} from './selection.mjs'
 // distributor's subtitle. Bind the exact public listing and credits. No
 // fuzzy title comparison, trimming suffixes or accepting arbitrary dubs.
 const rows=JSON.parse(readFileSync(new URL('./feature-cuts.json',import.meta.url)))
+// The festival year differs from the later theatrical release year on
+// this card. The exact film, director, credits and address are still required.
+const festival=a=>a.site===27&&a.code==='144153'&&a.subject==='33432655'
 export function featureCuts(records){
  const index=new Map()
  for(const a of records){
   const key=a.site+'|'+a.code
-  if(index.has(key)||![8,15,23,251].includes(a.site)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
+  if(index.has(key)||![8,15,23,251].includes(a.site)&&!festival(a)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
     !/^[1-9]\d{4,9}$/.test(a.subject)||!a.title||!a.label||a.title===a.label||
     ![a.pin,a.main].every(v=>/^[a-f0-9]{64}$/.test(v))||
     ![a.seconds,a.reference].every(v=>Number.isSafeInteger(v)&&v>=3600&&v<28800)||
@@ -22,7 +25,8 @@ export function featureCuts(records){
  function agrees(f,site,row,ep){
   const a=lookup(site,row)
   if(!a||!f||a.site!==site||a.code!==row.externalId||a.subject!==f.doubanId||a.subject!==row.subjectId||
-    a.title!==f.title||a.label!==row.title||f.year!==row.year||f.credit||f.kind!=='电影'||
+    a.title!==f.title||a.label!==row.title||
+    (festival(a)?f.year!=='2021'||row.year!=='2020':f.year!==row.year)||f.credit||f.kind!=='电影'||
     f.episodeCount!==1||ep?.key!=='1'||!['电影','动漫'].includes(row.kind)||
     row.kind==='动漫'&&(!/动画|动漫/.test(f.genres)||!/动画|动漫/.test(row.genres))||
     excluded(f)||excluded(row)||paidRelease(f)||paidRelease(row)||paidRelease(ep)||

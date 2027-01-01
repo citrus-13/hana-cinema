@@ -97,8 +97,9 @@ function featureYear(f,row,num){
 export const yearCandidate=q=>q?.group==='pair'&&q.num===12&&q.row?.kind==='电影'&&
  !q.row.subjectId&&!!q.x?.title&&norm(q.row.title)===norm(q.x.title)+q.x.year
 function match(f,row,num){
- if(!f||row.year!==f.year||excluded(row)||paidRelease(row))return false
+ if(!f||excluded(row)||paidRelease(row))return false
  if(cuts.lookup(num,row))return cuts.agrees(f,num,row,row.episodes?.[0])
+ if(row.year!==f.year)return false
  if(row.kind!==f.kind)return animatedFeature(f,row)
  if(f.doubanId&&row.subjectId){
   if(row.subjectId!==f.doubanId)return false

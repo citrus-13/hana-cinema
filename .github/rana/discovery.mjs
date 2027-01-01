@@ -1,3 +1,4 @@
+import {seasonRecovery} from './season-recovery.mjs'
 import {extraMatches} from './accelerate.mjs'
 import {priorityWindow,lookupTerm,pilotSearch} from './standby.mjs'
 import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
@@ -261,6 +262,8 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   if(pause>now&&pause<=now+86400000){report.reason='cooldown';return}
   const jobs=[{mode:'latest',page:1}]
   if(!plan.dry)jobs.push({mode:'latest',page:2})
+  const repair=large&&!plan.dry&&seasonRecovery.lookup(state,p.line,now)
+  if(repair)jobs.push({mode:'search',query:repair,seasonRepair:true})
   // One lookup serves all selected seasons of the same family. Do not lose
   // the entire standby lane to failures in unrelated chart or latest queries.
   for(const x of standbyTargets)jobs.push({mode:'search',query:x.localId?queryFor(x):lookupTerm(x),target:x,standby:true})
@@ -287,6 +290,10 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    report.requests++
    try{
     const rows=await fetcher(p,{...(tasks.find(t=>t.movie||t.family)||tasks[0]),timeoutMs:7500})
+    if(tasks.some(t=>t.seasonRepair)){
+     state.seasonReviewAt??={}
+     state.seasonReviewAt[p.line]=now
+    }
     for(const task of tasks)if(task.standby)completed.add(task.target.id)
     if(rows.length)report.nonempty++
     if(rows.length&&tasks[0].mode==='latest')requested.add(p.line)
@@ -295,6 +302,13 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
      if(paidRelease(raw)||excluded(raw))continue
      const row=['综艺','剧集'].includes(raw.kind)?{...raw,episodes:raw.episodes.filter(e=>mainPart(raw,e,now))}:raw
      if(!acceptable(row,p.line)||task.comedy&&(!comedy(row)||!recent(row,now)))continue
+     if(task.seasonRepair){
+      for(const q of seasonRecovery.candidates(state,p.line,row,now)){
+       if(seen.has(q.ep.url)||!retryable(q.ep)||queue.has(q.ep.url))continue
+       queue.set(q.ep.url,q);collected++
+      }
+      continue
+     }
      if(task.watch){
       const x=task.watch.get(row.subjectId),version=watchMatch(row,x)
       if(version){

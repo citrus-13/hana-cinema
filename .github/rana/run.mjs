@@ -1,3 +1,4 @@
+import {seasonRecovery} from './season-recovery.mjs'
 import {episodeCuts} from './episode-cuts.mjs'
 import {releaseCheck} from './runtime-review.mjs'
 import {recoverReferences} from './reference-recheck.mjs'
@@ -319,6 +320,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
+  if(q.animatedStandby&&(num!==251||q.at!==now||q.group!=='standby'||!x.film?.id))continue
   if(q.episodeCut&&(q.group!=='pair'||!episodeCuts.lookup(num,row,ep)))continue
   if(q.runtimeReview&&(num!==251||q.group!=='standby'||q.at!==now||!x.film?.id))continue
   if(q.reviewedMovie&&(num!==251||!x.localId||q.group!=='standby'))continue
@@ -340,7 +342,8 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   }
   if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'&&!q.showEdition||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
-  if(x.localId&&!entry)continue
+  if(q.seasonRepair&&!seasonRecovery.accepts(state,q,r,now))continue
+  if(x.localId&&!entry&&q.seasonRepair!==true)continue
   const reference=q.runtimeReview?releaseCheck.anchor(f,entry):entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now,referenceReports))continue
@@ -376,6 +379,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
    f.updated=now
   }
   const line=toLine(row,ep,num,r,now)
+  if(q.animatedStandby)line.label+=' · 英语'
   if(inspectedFeature(q))line.label+=' · 约150分钟版'
   const prev=entry.lines[0]
   if(/^(?:TC|CAM|抢先版)/i.test(entry.title)&&ep.title)entry.title=ep.title
@@ -434,8 +438,8 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
- return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
+ const premiere=q.seasonRepair||q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)||q.animatedStandby?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
 // Do not turn a runner's access denial into a public playback downgrade.
@@ -663,10 +667,13 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ const repaired=tested.filter(t=>t.q.seasonRepair)
+ if(repaired.length)stats.seasonRecovery={tested:repaired.length,added:repaired.filter(t=>adopted.has(t.q.ep.url)).length,
+  errors:playbackFailures(repaired.map(t=>t.r))}
  const split=tested.filter(t=>t.q.episodeCut)
  if(split.length)stats.episodeCuts={tested:split.length,added:split.filter(t=>adopted.has(t.q.ep.url)).length,
   errors:playbackFailures(split.map(t=>t.r))}
- const features=tested.filter(t=>watchedMovie(t.q.x.id))
+ const features=tested.filter(t=>watchedMovie(t.q.x.id)||t.q.animatedStandby)
  if(features.length)stats.features=features.slice(0,8).map(({q,r})=>({
   subject:q.x.id,provider:q.num,ok:!!r?.ok,frames:r?.frameChecks??0,width:r?.width,height:r?.height,
   seconds:Math.round(r?.duration||0),overlay:r?.overlay,signals:r?.adSignals,

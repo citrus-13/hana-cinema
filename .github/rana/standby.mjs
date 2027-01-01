@@ -1,3 +1,4 @@
+import {animation} from './animated-standby.mjs'
 import {releaseCheck} from './runtime-review.mjs'
 import {cuts} from './feature-cuts.mjs'
 import {batchEntries,rememberStandbyEntries,uniqueEntry} from './standby-batch.mjs'
@@ -72,6 +73,7 @@ export const lookupTerm=x=>{
  return norm(base).length>=2?base:x.title
 }
 export function screenedStandby(f,ep,q,report,prior){
+ if(q.animatedStandby)return animation.agrees(f,ep,q,report)
  if(q.runtimeReview)return releaseCheck.agrees(f,ep,q,report,prior)
  if(q.reviewedMovie)return reviewedFilms.agrees(f,ep,q,report,prior)
  if(!isStandbyProvider(q.num))return true
@@ -252,7 +254,8 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   const stable=selection&&sustained&&!p.hosts.some(h=>state.mediaCooldown?.[h]>now)
   const legacy=stable?reviewedFilms.needed(state,now):[]
   const revisions=stable?releaseCheck.needed(state,now):[]
-  const cards=[...legacy,...revisions]
+  const animated=stable?animation.needed(state,now):[]
+  const cards=[...legacy,...revisions,...animated]
   if(cards.length&&Date.now()<=deadline){
    metrics.requests++
    try{
@@ -262,6 +265,12 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
     if(revisions.length)selection.record(releaseCheck.topic)
     const parts=reviewedFilms.choices(legacy,rows,now,seen)
     metrics.reviewed=parts.length
+    if(animated.length){
+     selection.record(animation.topic)
+     const inspected=animation.choices(animated,rows,now,seen)
+     metrics.animation=inspected.length
+     parts.push(...inspected)
+    }
     if(revisions.length){
      const verified=releaseCheck.choices(revisions,rows,now,seen)
      metrics.runtimeReview=verified.length

@@ -61,3 +61,12 @@ test('The French film and its namesake series must never share a release record'
  assert(a.seconds>7100&&Math.abs(a.seconds-a.reference)<=120)
  for(const d of [{code:'157897'},{subject:'9990000'}])assert.throws(()=>featureCuts([{...a,...d}]))
 })
+
+test('a festival release date cannot relax matching for other films or addresses',()=>{
+ const premiere=cuts.lookup(27,{externalId:'144153'})
+ assert(premiere?.subject==='33432655')
+ assert.throws(()=>featureCuts([{...premiere,code:'1'}]))
+ assert.throws(()=>featureCuts([{...premiere,subject:'1296972'}]))
+ assert(!testCuts.agrees({...f,year:'2015'},23,row,ep))
+ assert(!testCuts.agrees(f,23,{...row,year:'2013'},ep))
+})
