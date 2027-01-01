@@ -206,3 +206,52 @@ test('Only one early recheck per day after a temporary error on an independently
  assert.equal(rememberFailures({},batch,start,adopted,new Set(['media.example.org'])),0)
  assert.equal(rememberFailures({},[ok,...Array.from({length:22},(_,i)=>link(String(i+2),slow.r))],start,adopted),16)
 })
+
+test('older foreign seasons rotate independently only after at least five proven episodes and six gaps',async()=>{
+ const {backlog}=await import('./backlog.mjs')
+ const {searchCursors}=await import('./state.mjs')
+ const s=state()
+ s.episodeTotals={}
+ function add(i,year='2016',area='美国',ready=5,total=11){
+  const id='910004'+i,local='local'+id
+  const f={id:local,doubanId:id,year,area,rating:'8.5',title:'轮换剧集'+i,kind:'剧集'}
+  s.catalog.films.push(f)
+  s.items[local]=Array.from({length:ready},(_,n)=>({key:String(n+1),title:'第'+(n+1)+'集',
+   lines:[{state:'ok',provider:'8',url:part(String(n+1)).url}]}))
+  s.episodeTotals[id]=total
+  return id
+ }
+ const a=add(1),b=add(2)
+ add(3,'2026');add(4,'2019','中国大陆');add(5,'2020','法国',4);add(6,'2018','英国',6,11)
+ const selected=large=>[...backlog(s,now,large).queries.values()].flatMap(m=>[...m.values()]).filter(o=>o.resumeSeason).map(o=>o.id)
+ assert.deepEqual(selected(false),[])
+ assert.deepEqual(selected(true),[a])
+ assert.equal(searchCursors(s).longSeriesAfter,a)
+ assert.deepEqual(selected(true),[b])
+ assert.deepEqual(selected(true),[a])
+ s.items['local'+b][0].lines[0].state='unknown'
+ assert.deepEqual(selected(true),[a])
+ assert.equal(searchCursors({longSeriesAfter:'bad/select'}).longSeriesAfter,undefined)
+})
+
+test('in a crowded queue one longer season gets a starting slot and at most one third reserved follow-ups',()=>{
+ const s=state(),id='9311111'
+ const make=(key,k,resumeSeason=false)=>({
+  x:{id:key,title:key,tv:true,year:'2018'},num:8,group:'season',score:resumeSeason?0:100,
+  row:{title:key,kind:'剧集',year:'2018',area:'美国',subjectId:key},resumeSeason,
+  ep:{...part(String(k),'第'+k+'集'),url:'https://bfikuncdn.com/demo/'+key+'/'+k+'/index.m3u8'}})
+ const seasons=Array.from({length:96},(_,i)=>String(8300000+i))
+ const long=Array.from({length:22},(_,i)=>make(id,i+6,true))
+ s.longSeriesAfter=id
+ s.queue=[...seasons.flatMap(key=>[make(key,1),make(key,2)]),...long]
+ const chosen=takeCandidates(s,80)
+ assert.equal(chosen.length,80)
+ assert(chosen.some(q=>q.resumeSeason))
+ const first=[long[0],...seasons.map(key=>make(key,1))]
+ const extra=continuations(s,first,24,now)
+ assert.equal(extra.length,24)
+ assert.deepEqual(extra.filter(q=>q.resumeSeason).map(q=>q.ep.key),['7','8','9','10','11','12','13','14'])
+ assert.equal(new Set([...first,...extra].map(q=>q.ep.url)).size,first.length+extra.length)
+ assert.deepEqual(continuations(s,first,0,now),[])
+ assert(continuations(s,first,6,now).every(q=>!q.resumeSeason))
+})

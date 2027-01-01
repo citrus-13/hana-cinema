@@ -320,6 +320,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
+  if(q.legacyRescue&&(num!==251||q.at!==now||q.group!=='standby'||!x.localId||x.localId!==x.film?.id))continue
   if(q.animatedStandby&&(num!==251||q.at!==now||q.group!=='standby'||!x.film?.id))continue
   if(q.episodeCut&&(q.group!=='pair'||!episodeCuts.lookup(num,row,ep)))continue
   if(q.runtimeReview&&(num!==251||q.group!=='standby'||q.at!==now||!x.film?.id))continue
@@ -438,7 +439,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.seasonRepair||q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.legacyRescue||q.seasonRepair||q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)||q.animatedStandby?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -667,6 +668,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ const legacySeason=tested.filter(t=>t.q.legacyRescue)
+ if(legacySeason.length)stats.legacySeason={tested:legacySeason.length,added:legacySeason.filter(t=>adopted.has(t.q.ep.url)).length,
+  errors:playbackFailures(legacySeason.map(t=>t.r))}
  const repaired=tested.filter(t=>t.q.seasonRepair)
  if(repaired.length)stats.seasonRecovery={tested:repaired.length,added:repaired.filter(t=>adopted.has(t.q.ep.url)).length,
   errors:playbackFailures(repaired.map(t=>t.r))}

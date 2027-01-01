@@ -1,3 +1,4 @@
+import {rescue} from './legacy-rescue.mjs'
 import {animation} from './animated-standby.mjs'
 import {releaseCheck} from './runtime-review.mjs'
 import {cuts} from './feature-cuts.mjs'
@@ -73,6 +74,7 @@ export const lookupTerm=x=>{
  return norm(base).length>=2?base:x.title
 }
 export function screenedStandby(f,ep,q,report,prior){
+ if(q.legacyRescue)return rescue.agrees(f,ep,q,report)
  if(q.animatedStandby)return animation.agrees(f,ep,q,report)
  if(q.runtimeReview)return releaseCheck.agrees(f,ep,q,report,prior)
  if(q.reviewedMovie)return reviewedFilms.agrees(f,ep,q,report,prior)
@@ -255,7 +257,9 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   const legacy=stable?reviewedFilms.needed(state,now):[]
   const revisions=stable?releaseCheck.needed(state,now):[]
   const animated=stable?animation.needed(state,now):[]
-  const cards=[...legacy,...revisions,...animated]
+  const recovery=large&&p.line===251&&last.proven&&!last.misses&&
+    !p.hosts.some(h=>state.mediaCooldown?.[h]>now)?rescue.needed(state,now):[]
+  const cards=[...legacy,...revisions,...animated,...recovery]
   if(cards.length&&Date.now()<=deadline){
    metrics.requests++
    try{
@@ -274,6 +278,12 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
     if(revisions.length){
      const verified=releaseCheck.choices(revisions,rows,now,seen)
      metrics.runtimeReview=verified.length
+     parts.push(...verified)
+    }
+    if(recovery.length){
+     state.legacySeasonAt=now
+     const verified=rescue.choices(recovery,rows,now,seen)
+     metrics.legacyRescue=verified.length
      parts.push(...verified)
     }
     metrics.matches+=parts.length

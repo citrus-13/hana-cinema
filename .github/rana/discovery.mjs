@@ -6,7 +6,7 @@ import {secureJSON} from './charts.mjs'
 import {backlog,missingRow,rememberCount,movieEdition,featureRow,inspectedFeature} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
-import {relatedStandbys,standbyParts,readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
+import {coverageIndex,relatedStandbys,standbyParts,readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
 import {collectionHoles,moviesToScan,movieRow,confirmedMovie} from './movie-backfill.mjs'
 import {refreshRatings} from './update-ratings.mjs'
 import {excluded} from './selection.mjs'
@@ -250,7 +250,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
    const group=hot&&newPart(ep)?'comedy':lane||(x.tv&&newPart(ep)?(current?'missing':'season'):'general')
    const reference=checked.get(x.id)
    const minutes=reference&&reference.year===x.year&&reference.tv===x.tv&&reference.minutes?.length?reference.minutes:null
-   queue.set(ep.url,{at:now,score,group,...(minutes?{minutes}:{}),x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
+   queue.set(ep.url,{at:now,score,group,
+     ...(large&&fromBacklog&&x.resumeSeason&&matchedSeries&&newPart(ep)?{resumeSeason:true}:{}),
+     ...(minutes?{minutes}:{}),x:{id:x.id,...(x.localId?{localId:x.localId}:{}),title:x.title,year:x.year,rate:x.rate||'',cover:poster(x.cover),tv:x.tv,...(premiereDate(x.premiere)?{premiere:x.premiere}:{})},
      row:{title,year,subjectId,kind,area:safeLabel(area,40),genres:safeLabel(genres,60),actors:safeLabel(actors,120),director:safeLabel(director,80),poster:poster(row.poster)},
      ep:{key:ep.key,title:safeLabel(ep.title,64),url:ep.url},num:p.line})
    collected++
@@ -483,6 +485,14 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  const keep=recovered.length?standbyParts({...state,queue:sorted},[],now,plan.fill?44:16):[]
  const retained=new Set(keep)
  const features=sorted.filter(q=>!retained.has(q)&&inspectedFeature(q)).slice(0,2)
+ // Preserve only one candidate per absent episode in this bounded slice.
+ // Keep late alternatives in the normal queue and recheck all on playback.
+ const batch=new Set()
+ for(const q of sorted){
+  if(batch.size>=8)break
+  if(!q.resumeSeason||q.x.id!==state.longSeriesAfter||q.at!==now||retained.has(q)||batch.has(q.ep.key))continue
+  keep.push(q);retained.add(q);batch.add(q.ep.key)
+ }
  state.queue=[...keep,...features,...pick(sorted.filter(q=>!retained.has(q)&&!features.includes(q)),550-keep.length-features.length,state)]
  return pilot
 }
@@ -491,6 +501,14 @@ export function takeCandidates(state,limit){
  // cuts. Small or read-only probes and all other queue ordering are unchanged.
  if(limit<12)return pick(state.queue,limit,state)
  const selected=state.queue.filter(inspectedFeature).slice(0,2)
+ // Large passes still reserve their ordinary film and backup windows.
+ // One slot lets continuations find the chosen season in a busy queue.
+ if(limit>=60&&state.longSeriesAfter){
+  const index=coverageIndex(state)
+  const focus=state.queue.find(q=>q.resumeSeason&&q.x.id===state.longSeriesAfter&&q.x.tv&&!q.x.localId&&
+   q.row?.kind==='剧集'&&q.row.subjectId===q.x.id&&q.row.year===q.x.year&&index(q).tier===0)
+  if(focus)selected.push(focus)
+ }
  if(!selected.length)return pick(state.queue,limit,state)
  return [...selected,...pick(state.queue.filter(q=>!selected.includes(q)),limit-selected.length,state)]
 }

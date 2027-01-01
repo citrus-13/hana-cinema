@@ -342,5 +342,8 @@ export function continuations(state,chosen,limit,now){
  }
  const ordered=[...groups.values()].sort((a,b)=>a.size-b.size)
    .flatMap(group=>[...group.values()].sort((a,b)=>compareParts(a.ep,b.ep)))
- return dramaOrder(ordered,q=>q.row).slice(0,limit)
+ const regular=dramaOrder(ordered,q=>q.row)
+ const reserve=limit>=12&&state.longSeriesAfter&&chosen.some(q=>q.resumeSeason&&q.x.id===state.longSeriesAfter)?
+  ordered.filter(q=>q.resumeSeason&&q.x.id===state.longSeriesAfter).slice(0,Math.floor(limit/3)):[]
+ return [...reserve,...regular.filter(q=>!reserve.includes(q))].slice(0,limit)
 }

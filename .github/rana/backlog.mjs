@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs'
 import {digest,norm,onHold,quietHD,reviewedFallback} from './rules.mjs'
 import {excluded} from './selection.mjs'
-import {playable,mainPart,paidRelease,coveredParts} from './coverage.mjs'
+import {playable,mainPart,paidRelease,coveredParts,readyRoutes} from './coverage.mjs'
 import {overseas} from './series-priority.mjs'
 import {identifySeason} from './season-backfill.mjs'
 import {televisionCut} from './show-editions.mjs'
@@ -109,7 +109,19 @@ export function backlog(state,now,large){
  // Finish nearly complete seasons independently from the main rotation.
  // A single query also covers every known missing season of the same name.
  const near=shows.filter(x=>x.film&&x.keys.size&&!x.done&&countOK(x.total)&&x.total-x.keys.size<=3)
- const selected=[...rotate(state,'tvBacklogAfter',shows,large?8:4),
+ // Do not let short, nearly complete seasons consume every continuation.
+ // Reuse one of the existing eight large-run searches for a proven older
+ // foreign season. Only the exact subject and numbered gaps are eligible.
+ const long=large?shows.filter(x=>{
+  const f=library.get(x.id)
+  if(!f||!overseas(f)||!countOK(x.total)||x.done||x.total-x.keys.size<6||
+     !/^\d{4}$/.test(f.year)||Number(f.year)>=new Date(now).getUTCFullYear())return false
+  return state.items[f.id].filter(e=>/^[1-9]\d{0,2}$/.test(e.key)&&Number(e.key)<=x.total&&
+   x.keys.has(e.key)&&readyRoutes(e,f).length>=1).length>=5
+ }):[]
+ const focus=rotate(state,'longSeriesAfter',long,1)
+ if(focus.length)focus[0].resumeSeason=true
+ const selected=[...focus,...rotate(state,'tvBacklogAfter',shows,large?8-focus.length:4),
                  ...rotate(state,'filmBacklogAfter',films,large?8:3),
                  ...rotate(state,'finishAfter',near,large?4:2)]
  const term=x=>x.query||x.title.replace(/\s*第\s*[零〇一二两三四五六七八九十\d]+\s*季$/u,'').trim()||x.title
