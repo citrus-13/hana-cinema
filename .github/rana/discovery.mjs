@@ -2,7 +2,7 @@ import {extraMatches} from './accelerate.mjs'
 import {priorityWindow,lookupTerm,pilotSearch} from './standby.mjs'
 import {expandWatchlist,watchQueries,watchMatch} from './watchlist.mjs'
 import {secureJSON} from './charts.mjs'
-import {backlog,missingRow,rememberCount,movieEdition} from './backlog.mjs'
+import {backlog,missingRow,rememberCount,movieEdition,featureRow,inspectedFeature} from './backlog.mjs'
 import {dramaOrder,seriesWindow,overseas} from './series-priority.mjs'
 import {consensus,movieSearches,titleVariants,aliasMatch,dayInChina} from './cinema.mjs'
 import {relatedStandbys,standbyParts,readyRoutes,backupWindow,overlayHolds,sameNumbering,compareParts,coveragePlan,queryFor,comedy,recent,mainPart,paidRelease,playable,pick} from './coverage.mjs'
@@ -306,8 +306,9 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
       continue
      }
      if(task.subjects){
-      const target=task.subjects.get(row.subjectId)
-      const part=missingRow(row,target)
+      const source=featureRow(row,p.line,task.subjects)
+      const target=task.subjects.get(source.subjectId)
+      const part=missingRow(source,target)
       if(part){
        if(target.tv)rememberCount(state,target)
        consider(part,p,target,target.tv?'season':'movie',true)
@@ -467,9 +468,15 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  // of a corrected season for its one-by-one checks within the same cap.
  const keep=recovered.length?standbyParts({...state,queue:sorted},[],now,plan.fill?44:16):[]
  const retained=new Set(keep)
- state.queue=[...keep,...pick(sorted.filter(q=>!retained.has(q)),550-keep.length,state)]
+ const features=sorted.filter(q=>!retained.has(q)&&inspectedFeature(q)).slice(0,2)
+ state.queue=[...keep,...features,...pick(sorted.filter(q=>!retained.has(q)&&!features.includes(q)),550-keep.length-features.length,state)]
  return pilot
 }
 export function takeCandidates(state,limit){
- return pick(state.queue,limit,state)
+ // Reserve at most two of the normal slots for freshly identified longer
+ // cuts. Small or read-only probes and all other queue ordering are unchanged.
+ if(limit<12)return pick(state.queue,limit,state)
+ const selected=state.queue.filter(inspectedFeature).slice(0,2)
+ if(!selected.length)return pick(state.queue,limit,state)
+ return [...selected,...pick(state.queue.filter(q=>!selected.includes(q)),limit-selected.length,state)]
 }

@@ -163,6 +163,7 @@ export function orderLines(lines){
  const sorted=[...lines].sort((a,b)=>a.state===b.state
   ? Number(overlay(a))-Number(overlay(b))||
     Number(!!reviewedFile(a.url)?.secondary)-Number(!!reviewedFile(b.url)?.secondary)||
+    Number(a.label?.endsWith(' · 142分钟版')||false)-Number(b.label?.endsWith(' · 142分钟版')||false)||
     inspectionOrder(a,b)||compareLines(a,b)
   : compareLines(a,b)), seen=new Set()
  return sorted.filter(l=>{

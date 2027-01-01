@@ -1,3 +1,5 @@
+import {releaseCheck} from './runtime-review.mjs'
+import {recoverReferences} from './reference-recheck.mjs'
 import {singleReport} from './single-report.mjs'
 import {cuts} from './feature-cuts.mjs'
 import {correctNumbering} from './numbering.mjs'
@@ -18,7 +20,7 @@ import {pathToFileURL} from 'node:url'
 import {differentCut,pairBinding,segmentHosts,reviewedFile,reviewedFallback,onHold,firstPlayable,quietHD,norm,allowedHosts,providers,allProviders,isStandbyProvider,episodeEligible,episodic,checkPlayback,orderLines,summarize,attach,plan,digest,makeFilm,mediaOK,toLine} from './rules.mjs'
 import {readBase,validate,restore,persist} from './state.mjs'
 import {refreshCharts} from './charts.mjs'
-import {watchedMovie} from './backlog.mjs'
+import {watchedMovie,inspectedFeature} from './backlog.mjs'
 import {durationMatches,alternatives,candidatePassed,preferMeasured} from './alternatives.mjs'
 import {discover,takeCandidates} from './discovery.mjs'
 
@@ -248,6 +250,10 @@ export function resultExisting(state,tests,metrics,now){
   if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[film.id]
   delete state.misses[k]
   state.timings[k]=r.duration
+  if(film.doubanId==='36011202'&&/ · (?:约150|142)分钟版$/.test(l.label)){
+   const current=l.label.endsWith('142分钟版')?8536:8977
+   if(Math.abs(r.duration-current)>4)l.label=l.label.split(' · ')[0]
+  }
   Object.assign(l,{state:'ok',ms:Math.round(r.ms),height:r.height,width:r.width,checkedAt:now,bitrate:Math.round(l.sizeBytes?8*l.sizeBytes/r.duration:r.bitrate||0),adSignals:r.adSignals})
   affected.add(film);metrics.confirmed++
  }
@@ -264,6 +270,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
+  if(q.runtimeReview&&(num!==251||q.group!=='standby'||q.at!==now||!x.film?.id))continue
   if(q.reviewedMovie&&(num!==251||!x.localId||q.group!=='standby'))continue
   if(differentCut(row,num)||paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
   const track=state.catalog.cinema?.tracks?.[x.id]
@@ -283,7 +290,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   if(f&&(excluded(f)||f.kind!==row.kind&&q.group!=='pair'&&!q.showEdition||f.year!==x.year||!x.tv&&f.episodeCount>1))continue
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(x.localId&&!entry)continue
-  const reference=entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
+  const reference=q.runtimeReview?releaseCheck.anchor(f,entry):entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now,referenceReports))continue
   if(isStandbyProvider(num)&&(!r||!screenedStandby(f,entry,q,r,reference&&state.timings[digest(reference.url)])))continue
@@ -316,11 +323,17 @@ export function resultNew(state,tests,metrics,now,referenceReports){
    f.updated=now
   }
   const line=toLine(row,ep,num,r,now)
+  if(inspectedFeature(q))line.label+=' · 约150分钟版'
   const prev=entry.lines[0]
   if(/^(?:TC|CAM|抢先版)/i.test(entry.title)&&ep.title)entry.title=ep.title
   const ranked=orderLines([...entry.lines,line])
   if(ranked.filter(l=>l.state==='ok').indexOf(line)>=3)continue
   // Keep legacy alternatives available, but only adopt a fourth measured version if stronger.
+  if(inspectedFeature(q))for(const old of ranked){
+   if(old===line||old.label.includes('分钟版'))continue
+   if(state.timings[digest(old.url)]&&Math.abs(state.timings[digest(old.url)]-8536)>4)continue
+   if(['8e18aa39a93c38f15ea5faa3d0e4baf95fd4ee9e09e4c391d8016f3955e84346','35570eb92d713a39ceb32bed75103a8f2f3e7d3300ab90b9ed1b57e78445169b'].includes(digest(old.url)))old.label+=' · 142分钟版'
+  }
   entry.lines=ranked
   if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[f.id]
   if(prev&&ranked[0]===line){
@@ -424,8 +437,8 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  pending.push(...standby)
  pending.push(...mergePilots(Array.isArray(pilot)?pilot:[],pending))
  if(job.pairs){
-  const editions=pending.filter(q=>q.showEdition||q.omittedSeason||q.reviewedMovie)
-  const others=pending.filter(q=>!q.showEdition&&!q.omittedSeason&&!q.reviewedMovie)
+  const editions=pending.filter(q=>q.showEdition||q.omittedSeason||q.reviewedMovie||q.runtimeReview)
+  const others=pending.filter(q=>!q.showEdition&&!q.omittedSeason&&!q.reviewedMovie&&!q.runtimeReview)
   // Measure the exact films before spending the existing reference
   // budget on lower-priority matches. Ordinary candidates can wait.
   const first=others.filter(q=>q.row.audioEdition?.single)
@@ -568,6 +581,21 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   stats.primary={checked:primary.filter(r=>r.error!=='deferred').length,confirmed:verified.length,errors:playbackFailures(primary)}
   resultExisting(state,verified,stats,now)
  }
+ const recovered=job.pairs&&!job.dry?await recoverReferences(references,eligible,state,Date.now()-leftAt,run,options):null
+ if(recovered){
+  const {reports,accepted}=recovered
+  const confirmed=accepted.filter(t=>t.r.duration>=t.minimum)
+  stats.referenceRepeat={selected:reports.length,tested:reports.filter(r=>r.error!=='deferred').length,
+   measured:confirmed.length,errors:playbackFailures(reports)}
+  if(confirmed.length){
+   resultExisting(state,confirmed,stats,now)
+   for(const t of confirmed){
+    const first=references.find(r=>r.l===t.l)
+    if(first&&t.l.checkedAt===now){first.r=t.r;measured.push(t)}
+   }
+   stats.referenceChecks.measured=measured.length
+  }
+ }
  // Proof is tied to the exact line object measured by this run. It is
  // deliberately discarded before the draft is saved.
  const intervalProof=new Map(measured.filter(t=>t.l.checkedAt===now&&t.r.measuredIntervals).map(t=>[t.l,t.r]))
@@ -579,6 +607,16 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ const features=tested.filter(t=>watchedMovie(t.q.x.id))
+ if(features.length)stats.features=features.slice(0,8).map(({q,r})=>({
+  subject:q.x.id,provider:q.num,ok:!!r?.ok,frames:r?.frameChecks??0,width:r?.width,height:r?.height,
+  seconds:Math.round(r?.duration||0),overlay:r?.overlay,signals:r?.adSignals,
+  qualified:candidatePassed({q,r}),added:adopted.has(q.ep.url)
+ }))
+ if(recovered){
+  const retries=new Set(recovered.accepted.filter(t=>t.l.checkedAt===now).map(t=>t.film.id+'|'+t.ep.key))
+  stats.referenceRepeat.added=eligible.filter(({q})=>adopted.has(q.ep.url)&&retries.has(q.x.film?.id+'|'+q.ep.key)).length
+ }
  if(singlesBySource)stats.singleSources=singlesBySource(found.pool,pilot||[],tested,adopted)
  const protectedTests=tested.filter(t=>t.q.need==='unconfirmed')
  if(protectedTests.length)stats.partnerSpares={tested:protectedTests.length,added:protectedTests.filter(t=>adopted.has(t.q.ep.url)).length}
@@ -589,6 +627,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   added:editionTests.filter(t=>adopted.has(t.q.ep.url)).length,
   errors:playbackFailures(editionTests.map(t=>t.r))
  }
+ const runtimeFilms=tested.filter(t=>t.q.runtimeReview)
+ if(runtimeFilms.length)stats.runtimeReview={tested:runtimeFilms.length,passed:runtimeFilms.filter(candidatePassed).length,
+  added:runtimeFilms.filter(t=>adopted.has(t.q.ep.url)).length,errors:playbackFailures(runtimeFilms.map(t=>t.r))}
  const historicalFilms=tested.filter(t=>t.q.reviewedMovie)
  if(historicalFilms.length)stats.reviewedMovies={tested:historicalFilms.length,passed:historicalFilms.filter(candidatePassed).length,
   added:historicalFilms.filter(t=>adopted.has(t.q.ep.url)).length,errors:playbackFailures(historicalFilms.map(t=>t.r))}
@@ -662,6 +703,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
    '仅单线的电影 '+stats.pairBefore.movies[1]+' → '+stats.pairAfter.movies[1]+' 部，海外剧 '+stats.pairBefore.overseas[1]+' → '+stats.pairAfter.overseas[1]+' 集。双线路按不同来源和不同播放域名逐集计算。','',
    '仅来源 212 的电影 '+stats.reachBefore.movies[0]+' → '+stats.reachAfter.movies[0]+' 部，海外剧 '+stats.reachBefore.overseas[0]+' → '+stats.reachAfter.overseas[0]+' 集。该来源公开说明存在地区限制。','',
    ...(stats.primary?['补线前复测既有主线路 '+stats.primary.checked+' 条，通过 '+stats.primary.confirmed+' 条。单次失败保留原线路，交给常规复查。','']:[]),
+   ...(stats.referenceRepeat?['原线路临时分片故障复测 '+stats.referenceRepeat.tested+' 集，取得时长 '+stats.referenceRepeat.measured+' 集，最终补线 '+stats.referenceRepeat.added+' 集。','']:[]),
    ...(stats.openReleases?.planned?['公开授权电影另测 '+stats.openReleases.planned+' 部，主备均通过并增加备线 '+stats.openReleases.added+' 部。','']:[]),
    '本轮同时试播峰值 '+(stats.activity.peak||0)+'，同一来源峰值 '+(stats.activity.perProviderPeak||0)+'。','',
    ...(stats.controlTests?['近期可播对照通过 '+stats.controlPassed+' / '+stats.controlTests+'，不计入补库数。','']:[]),

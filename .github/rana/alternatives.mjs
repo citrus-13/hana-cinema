@@ -1,6 +1,6 @@
 import {checkPlayback,mediaOK,onHold,flagged,digest} from './rules.mjs'
 import {compareLines} from './quality.mjs'
-import {expectedRuntime,watchedMovie} from './backlog.mjs'
+import {expectedRuntime,watchedMovie,inspectedFeature} from './backlog.mjs'
 import {coverageIndex,distinctOrigin,mainPart,paidRelease} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 import {overseas} from './series-priority.mjs'
@@ -23,7 +23,8 @@ export function candidatePassed({q,r}){
  const seed=watchedMovie(q.x.id)
  if(seed&&(q.x.tv||q.x.year!==seed.year||q.row?.year!==seed.year||q.row.subjectId!==seed.id||
   q.row.title!==seed.title||q.row.kind!=='电影'||q.ep.key!=='1'||r.adSignals!==0||
-  r.width<1920||r.height<1080||r.overlay!==false||r.frameChecks!==8))return false
+  r.width<1920||r.height<(inspectedFeature(q)?728:1080)||r.overlay!==false||r.frameChecks!==8))return false
+ if(inspectedFeature(q)&&Math.abs(r.duration-8977)>4)return false
  return checkPlayback(r,q.x.tv?'剧集':q.x.id==='39016966'?'短片':'电影')
 }
 // A failed first choice must not consume the entire visit. Only test another

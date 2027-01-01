@@ -1,3 +1,4 @@
+import {releaseCheck} from './runtime-review.mjs'
 import {cuts} from './feature-cuts.mjs'
 import {names,titleID,sameCredits,firstSeason,completeSeason} from './season-identity.mjs'
 export {sameCredits}
@@ -117,7 +118,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return !!cuts.lookup(q.num,q.row)||q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return !!q.runtimeReview||!!cuts.lookup(q.num,q.row)||q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -129,9 +130,9 @@ export function referenceChecks(s,pending,limit=16){
   if(!needsReference(q))continue
   const film=films.get(q.x.film?.id)
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
-  const l=ep&&readyRoutes(ep,film)[0]
+  const l=q.runtimeReview?releaseCheck.anchor(film,ep):ep&&readyRoutes(ep,film)[0]
   const minimum=q.showEdition||q.omittedSeason||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
-  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||s.timings[digest(l.url)]>=minimum&&!compareIntervals(q,l))continue
+  if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||!q.runtimeReview&&s.timings[digest(l.url)]>=minimum&&!compareIntervals(q,l))continue
   seen.add(l.url);out.push({film,ep,l,reference:true,minimum,...(q.localEdition?{historical:true}:{})})
  }
  return out

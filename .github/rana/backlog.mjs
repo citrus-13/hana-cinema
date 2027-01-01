@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs'
-import {norm,onHold,quietHD,reviewedFallback} from './rules.mjs'
+import {digest,norm,onHold,quietHD,reviewedFallback} from './rules.mjs'
 import {excluded} from './selection.mjs'
 import {playable,mainPart,paidRelease,coveredParts} from './coverage.mjs'
 import {overseas} from './series-priority.mjs'
@@ -10,6 +10,27 @@ const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
 // A reviewed, temporary edition can be playable while still needing an upgrade.
 const movies=new Map(seeds.filter(x=>!x.tv&&x.preferHD&&x.queries?.length).map(x=>[x.id,x]))
 export const watchedMovie=id=>movies.get(id)
+// Disney lists 150 minutes. Two catalog entries changed from 142:16 to
+// 149:37. The XML entry carries no subject field. Bind the reviewed row to
+// its exact credits, directory, full metadata and single playlist. Never
+// assign future rows by title alone, and never override a conflicting ID.
+const longerMovie='36011202'
+export function featureRow(row,num,subjects){
+ if(num!==22||row.subjectId||!subjects.has(longerMovie)||row.externalId!=='202822'||row.episodes?.length!==1)return row
+ const r=row,e=r.episodes[0]
+ if(!e||digest(JSON.stringify([num,r.externalId,r.subjectId||'',r.kind,r.title,r.year,r.area,r.audio,r.genres,r.director,r.actors,e.key,e.title,e.url]))!==
+  '431da4dc4cddcdec96c404482a4a62d1677d09dfb9319d4412fd1d8fd44885c3')return row
+ return {...r,subjectId:longerMovie}
+}
+// Allow only these two exact playlists to improve the shorter edition
+// without interrupting the separate search for a full 1080p or 4K encode.
+const longerCuts=new Map([
+ [22,'c749c2aeb4da3bc627f7240c298cd8c3887c536c9b89046da0c1a4bec31055ed'],
+ [23,'64f9bee8e8ec004c43138e29fada326c9636fbe21b87638e1fba541f4fcb1c36']
+])
+export const inspectedFeature=q=>q.x.id===longerMovie&&q.x.year==='2026'&&q.x.tv===false&&
+ q.row?.subjectId===longerMovie&&q.row.title==='复仇者联盟5'&&q.row.kind==='电影'&&q.row.year==='2026'&&
+ q.ep.key==='1'&&q.ep.title==='正片'&&!!q.ep.url&&longerCuts.get(q.num)===digest(q.ep.url)
 export function movieEdition(row,x){
  const seed=watchedMovie(x.id)
  if(!seed)return row
@@ -26,6 +47,7 @@ export function expectedRuntime(x,seconds,key){
  // The same subject is sometimes attached to the live-action remake.
  // Accept known theatrical/reissue lengths only: BBFC and Disney 1994,
  // Festival de Cannes 2016 and the longer Curzon home-video cut.
+ if(x.id===longerMovie)return x.tv===false&&x.year==='2026'&&key==='1'&&Number.isFinite(seconds)&&Math.abs(seconds-9000)<=120
  if(x.id==='1301753')return !x.tv&&x.year==='1994'&&[88,94].some(m=>Math.abs(seconds-m*60)<=180)
  if(x.id==='25977027')return !x.tv&&x.year==='2016'&&[145,168].some(m=>Math.abs(seconds-m*60)<=240)
  const ref=runtimes.get(x.id)
@@ -63,7 +85,7 @@ export function backlog(state,now,large){
  const shows=[],films=[],upgrades=[],editions=[]
  for(const x of targets.values()){
   const f=library.get(x.id)
-  if(excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
+  if(x.existingOnly&&!f||excluded(x)||excluded(f)||paidRelease(x)||Number(x.year)>new Date(now).getUTCFullYear()
     ||x.premiere&&Date.parse(x.premiere)>now||f&&(x.year!==f.year||norm(f.title)!==norm(x.title)))continue
   const eps=f?state.items[f.id]:[]
   const parts=eps.filter(e=>mainPart(f,e,now))
@@ -105,7 +127,7 @@ export function backlog(state,now,large){
  // Rotate translated searches independently so a temporary line never closes the search.
  for(const x of editions){
   const query=x.queries[(x.queries.indexOf(state.movieQualityAfter)+1)%x.queries.length]
-  state.movieQualityAfter=query
+  if(x.queries.length>1)state.movieQualityAfter=query
   if(!queries.has(query))queries.set(query,new Map())
   queries.get(query).set(x.id,x)
  }

@@ -1,3 +1,4 @@
+import {releaseCheck} from './runtime-review.mjs'
 import {cuts} from './feature-cuts.mjs'
 import {batchEntries,rememberStandbyEntries,uniqueEntry} from './standby-batch.mjs'
 import {reviewedFilms} from './reviewed-films.mjs'
@@ -70,6 +71,7 @@ export const lookupTerm=x=>{
  return norm(base).length>=2?base:x.title
 }
 export function screenedStandby(f,ep,q,report,prior){
+ if(q.runtimeReview)return releaseCheck.agrees(f,ep,q,report,prior)
  if(q.reviewedMovie)return reviewedFilms.agrees(f,ep,q,report,prior)
  if(!isStandbyProvider(q.num))return true
  if(!f||!ep||!selectFilm(f)||q.x.id!==f.doubanId||q.row.subjectId!==f.doubanId||
@@ -246,15 +248,24 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
   // A batched detail query uses one slot from the same directory budget.
   // Pinned movies cannot enter the normal title or subject search.
   const budget=large&&last.proven?(sustained?24:16):large?8:4
-  const cards=selection&&sustained&&!p.hosts.some(h=>state.mediaCooldown?.[h]>now)?reviewedFilms.needed(state,now):[]
+  const stable=selection&&sustained&&!p.hosts.some(h=>state.mediaCooldown?.[h]>now)
+  const legacy=stable?reviewedFilms.needed(state,now):[]
+  const revisions=stable?releaseCheck.needed(state,now):[]
+  const cards=[...legacy,...revisions]
   if(cards.length&&Date.now()<=deadline){
    metrics.requests++
    try{
     const rows=await fetcher(p,{mode:'detail',ids:cards.map(a=>a.code),timeoutMs:6500})
     metrics.responses++
-    selection.record(reviewedFilms.topic)
-    const parts=reviewedFilms.choices(cards,rows,now,seen)
+    if(legacy.length)selection.record(reviewedFilms.topic)
+    if(revisions.length)selection.record(releaseCheck.topic)
+    const parts=reviewedFilms.choices(legacy,rows,now,seen)
     metrics.reviewed=parts.length
+    if(revisions.length){
+     const verified=releaseCheck.choices(revisions,rows,now,seen)
+     metrics.runtimeReview=verified.length
+     parts.push(...verified)
+    }
     metrics.matches+=parts.length
     for(const q of parts){
      if(candidates.length>=cap||seen.has(q.ep.url)||occupied.has(partID(q)))continue

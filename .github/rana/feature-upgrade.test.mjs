@@ -78,3 +78,35 @@ test('an ad in the eighth frame blocks promotion and no sampled images leave the
   assert.deepEqual(result,{ok:false,error:'overlay',frameChecks:8,overlay:true})
  }finally{await reader.close()}
 })
+
+test('the 150-minute feature cannot consume a translated search or admit another trailer',async()=>{
+ const {expectedRuntime,featureRow}=await import('./backlog.mjs')
+ const feature=watchedMovie('36011202')
+ const s=fixture(),key='112233445566778899aa'
+ const f={...s.catalog.films[0],id:key,doubanId:feature.id,title:feature.title,area:'美国',rating:'5.7'}
+ s.catalog.films.push(f)
+ s.items[key]=[{key:'1',title:'正片',lines:[{provider:'8',state:'ok',height:728,width:1920,url:source('short') }]}]
+ for(const query of [...x.queries,x.queries[0]]){
+  const search=backlog(s,now,true).queries
+  assert(search.get(query)?.has(x.id))
+  assert(search.get(feature.title)?.has(feature.id))
+  assert.equal(searchCursors(s).movieQualityAfter,query)
+ }
+ const card={...row,kind:'电影',area:'美国',subjectId:feature.id,title:feature.title}
+ assert(movieEdition({...card,title:feature.aliases[2]},feature))
+ assert(!movieEdition({...card,title:'复仇者联盟5：毁灭之日-预告片'},feature))
+ const xml={...card,subjectId:'',externalId:'202822'}
+ assert.equal(featureRow(xml,22,new Map([[feature.id,feature]])).subjectId,'')
+ assert(!movieEdition(xml,feature))
+ assert(expectedRuntime(feature,8977,'1'))
+ for(const seconds of [60,8536,9121,NaN])assert(!expectedRuntime(feature,seconds,'1'))
+ assert(!expectedRuntime(feature,8977,'2'))
+ assert(!expectedRuntime({...feature,year:'2019'},8977,'1'))
+ const q={x:feature,row:card,ep,num:8},r={...hd,duration:8977}
+ assert(candidatePassed({q,r}))
+ for(const change of [{height:728},{overlay:true},{adSignals:2},{frameChecks:7},{duration:8536}])
+  assert(!candidatePassed({q,r:{...r,...change}}))
+ assert(!candidatePassed({q:{...q,num:22},r:{...r,height:728}}))
+ Object.assign(s.items[key][0].lines[0],{width:1920,height:1080,adSignals:0})
+ assert(!backlog(s,now,true).queries.get(feature.title)?.has(feature.id))
+})
