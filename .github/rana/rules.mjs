@@ -160,9 +160,16 @@ function inspectionOrder(a,b){
  return Number(inspected(b))-Number(inspected(a))||
   (inspected(a)&&inspected(b)?Number(a.label?.includes('配音')||false)-Number(b.label?.includes('配音')||false):0)
 }
+// A manually selected preview stays behind the original release, even at higher resolution.
+export const optionalFeature=l=>!!l?.label?.startsWith('149分钟版 · 疑似画面广告 · ')&&!!l.url&&(
+ l.provider==='22'&&digest(l.url)==='c749c2aeb4da3bc627f7240c298cd8c3887c536c9b89046da0c1a4bec31055ed'||
+ l.provider==='23'&&digest(l.url)==='64f9bee8e8ec004c43138e29fada326c9636fbe21b87638e1fba541f4fcb1c36')
+export const suspectedBanner=l=>!!l?.label?.includes('疑似画面广告')
 export function orderLines(lines){
  const sorted=[...lines].sort((a,b)=>a.state===b.state
-  ? Number(overlay(a))-Number(overlay(b))||
+  ? Number(optionalFeature(a))-Number(optionalFeature(b))||
+    Number(suspectedBanner(a))-Number(suspectedBanner(b))||
+    Number(overlay(a))-Number(overlay(b))||
     Number(!!reviewedFile(a.url)?.secondary)-Number(!!reviewedFile(b.url)?.secondary)||
     Number(a.label?.endsWith(' · 142分钟版')||false)-Number(b.label?.endsWith(' · 142分钟版')||false)||
     inspectionOrder(a,b)||compareLines(a,b)
@@ -276,7 +283,7 @@ export function reviewedFallback(f,e,l){
 }
 export const sampled=l=>Boolean(l?.url&&sampledHashes.has(digest(l.url))&&!overlay(l))
 export const flagged=(f,l)=>overlay(l)||f.id==='0a2eee30df694b300515'&&['QbYXxpaz','5eVZW1eE','7d2e6e','srNUxfOA'].some(key=>l?.url?.includes('/'+key+'/index.m3u8'))
-export const quietHD=(f,l)=>l?.state==='ok'&&l.adSignals===0&&l.width>=1920&&l.height>=1080&&!flagged(f,l)
+export const quietHD=(f,l)=>!suspectedBanner(l)&&l?.state==='ok'&&l.adSignals===0&&l.width>=1920&&l.height>=1080&&!flagged(f,l)
 export const upgradeGoal=(f,eps)=>{
  const first=firstPlayable(f,eps)?.lines[0]
  if(!quietHD(f,first))return 'primary'

@@ -4,7 +4,7 @@ import {applySelection} from './apply-selection.mjs'
 // Public metadata only. The runner must never read a local library or viewing history.
 import {readFileSync,writeFileSync,mkdirSync,renameSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {pairBinding,pairMatches,editionId,editionEpisode,episodeBinding,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
+import {optionalFeature,suspectedBanner,pairBinding,pairMatches,editionId,editionEpisode,episodeBinding,reviewedFilm,reviewedFile,bunnyFallback,firstPlayable,flagged,sampled,inspected,orderLines,openFilms,mediaOK,charts,digest,poster,premiereDate} from './rules.mjs'
 import assert from 'node:assert/strict'
 
 const buckets=Array.from('0123456789abcdef')
@@ -92,6 +92,10 @@ export function validate(state,base){
    assert(!keys.has(ep.key)&&ep.key&&ep.lines.length>0,'invalid episode');keys.add(ep.key)
    for(const l of ep.lines){
     validateKeys(l,allowedLine);guardUrl(l.url,key,l.provider,ep.key)
+    if(l.label?.startsWith('149分钟版 · 疑似画面广告 · ')){
+     assert(key==='8f6fa4c7c871481ea2c3'&&f.doubanId==='36011202'&&ep.key==='1'&&optionalFeature(l),
+      'optional cut assigned to a different edition')
+    }
     if(reviewedFile(l.url)?.secondary)assert(reviewedFilm(f,es),'incorrect alternate release metadata')
     if(pairBinding(l.url))assert(pairMatches(f,ep,l.url,l.provider),'incorrect alternate episode binding')
     if('sizeBytes' in l)assert(!!reviewedFile(l.url)&&Number.isSafeInteger(l.sizeBytes)&&l.sizeBytes>0,'unverified file size')
@@ -150,7 +154,7 @@ export function restore(root,cache){
 export function quietSelection({catalog,items},wide=false){
  return catalog.films.filter(f=>{
   const line=firstPlayable(f,items[f.id])?.lines[0]
-  return f.verified&&!flagged(f,line)&&line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
+  return f.verified&&!suspectedBanner(line)&&!flagged(f,line)&&line?.state==='ok'&&line.width>=1920&&line.adSignals===0&&(wide?line.height>=700&&line.height<1080:line.height>=1080)
  }).map(f=>f.id)
 }
 export function inspectedFilms({catalog,items}){
@@ -158,7 +162,7 @@ export function inspectedFilms({catalog,items}){
  for(const f of catalog.films){
   if(!f.verified||f.episodeCount!==1)continue
   const l=firstPlayable(f,items[f.id])?.lines[0]
-  if(l?.state==='ok'&&inspected(l)&&!flagged(f,l)&&l.width>=1920&&l.height>=700&&l.adSignals===0)
+  if(l?.state==='ok'&&inspected(l)&&!suspectedBanner(l)&&!flagged(f,l)&&l.width>=1920&&l.height>=700&&l.adSignals===0)
    result[f.id]={width:l.width,height:l.height,checkedAt:l.checkedAt}
  }
  return result

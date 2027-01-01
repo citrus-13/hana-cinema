@@ -1,3 +1,4 @@
+import {shortCuts,shortFeature,checkOptional} from './optional-feature.mjs'
 import {seasonRecovery} from './season-recovery.mjs'
 import {episodeCuts} from './episode-cuts.mjs'
 import {releaseCheck} from './runtime-review.mjs'
@@ -207,11 +208,6 @@ export function playbackFailures(results){
 // Compare the two original files at the same eight positions as later cuts.
 // A failed OCR pass is not an outage. These checks are isolated from the
 // ordinary health quorum and never cause a playable file to be demoted.
-const shortCuts=new Map([
- ['22','35570eb92d713a39ceb32bed75103a8f2f3e7d3300ab90b9ed1b57e78445169b'],
- ['23','8e18aa39a93c38f15ea5faa3d0e4baf95fd4ee9e09e4c391d8016f3955e84346']
-])
-const shortFeature=l=>!!l?.url&&shortCuts.get(l.provider)===digest(l.url)
 export function originalFeatureChecks(state,job,now,review){
  if(!job.fill||job.dry||job.pairs||now-(state.featureCheckedAt||0)<day||
     now-(state.featureAttemptAt||0)<3*3600000)return
@@ -300,6 +296,10 @@ export function resultExisting(state,tests,metrics,now){
   if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[film.id]
   delete state.misses[k]
   state.timings[k]=r.duration
+  if(film.doubanId==='36011202'&&l.label.startsWith('149分钟版 · 疑似画面广告 · ')&&
+    (Math.abs(r.duration-8977)>4||r.width!==1920||r.height!==1080||r.adSignals!==0)){
+   l.state='bad';l.checkedAt=now;affected.add(film);continue
+  }
   if(film.doubanId==='36011202'&&/ · (?:约150|142)分钟版$/.test(l.label)){
    const current=l.label.endsWith('142分钟版')?8536:8977
    if(Math.abs(r.duration-current)>4)l.label=l.label.split(' · ')[0]
@@ -525,6 +525,13 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const run=deps.probe||(await import('./browser.mjs')).probeBatch
  const pause=mediaPauses(state,now)
  const options={parallel:job.accelerate?5:3,activity:stats.activity={},pausedHosts:pause.pausedHosts,timeout:16000,allowedHosts,segmentHosts,deadline}
+ if(job.pairs&&job.publish&&!job.dry&&!deps.probe&&!deps.discover){
+  const optional=await checkOptional(state,now,run,{...options,activity:{}})
+  if(optional){
+   stats.optionalCut=optional
+   stats.newLines+=optional.added
+  }
+ }
  if(job.pairs)stats.openReleases=await checkOpenAlternates(state,now,run,options)
  if(job.pairs&&!job.dry&&found.correction){
   stats.numbering=await correctNumbering(state,found.correction,now,run,options)
