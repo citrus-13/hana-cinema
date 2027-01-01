@@ -169,7 +169,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
  }
  const held=overlayHolds(state.overlayHits,now)
  const retryable=ep=>!held[digest(ep.url)]&&!(state.probeRetry?.[digest(ep.url)]>now)&&(state.failedParts?.[digest(ep.url)]||0)<now-86400000
- const queuedOK=q=>withinTotal(q.x,q.ep)&&!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
+ const queuedOK=q=>catalogSeasons.keep(state,q,now)&&withinTotal(q.x,q.ep)&&!paidRelease(q.row)&&mainPart(q.row,q.ep,now)&&!excluded(q.x)&&!excluded(q.row)&&
    retryable(q.ep)
  const queue=new Map((state.queue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&!onHold(q.ep.url)&&!seen.has(q.ep.url)).map(q=>[q.ep.url,q]))
  const requested=new Set(), deferred=[]
@@ -488,7 +488,11 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
   // reapplying the same expiry, hold and episode limits as the main queue.
   const deferred=(state.batchQueue||[]).filter(q=>queuedOK(q)&&now-q.at<36*3600000&&
    now>=q.at&&!seen.has(q.ep.url)&&!onHold(q.ep.url))
-  state.batchQueue=extraMatches(state,[...deferred,...sorted],now,320)
+  const pool=[...deferred,...sorted]
+  state.batchQueue=extraMatches(state,pool,now,320)
+  // Exact legacy listing checks have no public subject ID on the local
+  // card. Keep these separately vetted candidates only in unclaimed slots.
+  state.batchQueue.push(...catalogSeasons.spare(state,pool,now,320-state.batchQueue.length,{store:true}))
   stats.batchStored=state.batchQueue.length
  }
  if(sorted.length<=550){state.queue=sorted;return pilot}

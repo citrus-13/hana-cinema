@@ -133,19 +133,52 @@ export function bindCatalogSeasons(list){
   }
   return out
  }
- function accepts(s,q,r,now){
+ function eligible(s,q,now){
+  if(q?.catalogSeason!==true||!q.row||!q.ep||!sites.includes(q.num))return false
   const c=cards.get(q?.x?.localId),v=current(s,c),i=Number(q?.ep?.key)-1
-  if(!v||q.catalogSeason!==true||q.seasonRepair||q.legacyRescue||q.reviewedMovie||q.showEdition||q.episodeCut||
+  if(!v||q.seasonRepair||q.legacyRescue||q.reviewedMovie||q.showEdition||q.episodeCut||
      !['missing','general'].includes(q.group)||q.x.id!=='local-'+c.id||q.x.title!==v.f.title||
      !v.items[i]&&(c.id!==signal||i<10||q.group!=='missing')||
      q.x.tv!==true||q.x.year!==v.f.year||!Number.isSafeInteger(q.at)||q.at>now||now-q.at>=36*hour||
-     !gaps(s,c,q.num,now).includes(i)||!valid(c,q.num,q.row,q.ep,i,now)||
-     !checkPlayback(r,'剧集')||r.width<640||r.height<360||r.overlay!==false||r.frameChecks!==3||r.adSignals!==0||
-     Math.abs(c.parts[i][2]-r.duration)>3)return false
+     !gaps(s,c,q.num,now).includes(i)||!valid(c,q.num,q.row,q.ep,i,now))return false
   if(c.id===signal&&i>=10&&!v.items[i])return true
   return readyRoutes(v.items[i],v.f).every(l=>distinctOrigin(l,{provider:q.num,url:q.ep.url})&&
    new URL(l.url).pathname!==new URL(q.ep.url).pathname)
  }
- return {request,collect,accepts}
+ function accepts(s,q,r,now){
+  if(!eligible(s,q,now))return false
+  const c=cards.get(q.x.localId),i=Number(q.ep.key)-1
+  return checkPlayback(r,'剧集')&&r.width>=640&&r.height>=360&&r.overlay===false&&r.frameChecks===3&&
+   r.adSignals===0&&Math.abs(c.parts[i][2]-r.duration)<=3
+ }
+ // Keep both addresses in the bounded cache. When filling unused playback
+ // slots, only one new address per episode may run in this extra pass.
+ function spare(s,pool,now,limit,{store=false,pending=[],reviews=[],paused=new Set()}={}){
+  if(!Number.isSafeInteger(limit)||limit<1)return []
+  const key=(id,ep)=>id+'|'+ep.key
+  const parts=new Set(pending.map(q=>key(q.x.id,q.ep)))
+  const urls=new Set(pending.map(q=>q.ep.url))
+  for(const t of reviews){
+   parts.add(key('local-'+t.film.id,t.ep))
+   urls.add(t.l.url)
+  }
+  const first=[],backup=[]
+  for(const q of pool){
+   if(!q?.catalogSeason||!q.ep||urls.has(q.ep.url)||!eligible(s,q,now))continue
+   const k=key(q.x.id,q.ep)
+   if(parts.has(k)||paused.has(new URL(q.ep.url).hostname))continue
+   const e=s.items[q.x.localId].find(t=>t.key===q.ep.key)
+   const f=s.catalog.films.find(t=>t.id===q.x.localId)
+   if(!store)parts.add(k)
+   urls.add(q.ep.url)
+   const list=readyRoutes(e,f).length?backup:first
+   list.push(q)
+  }
+  return first.concat(backup).slice(0,limit)
+ }
+ // Unrelated candidates stay under their original filters. A cached
+ // second copy can become unnecessary after a primary recovers.
+ const keep=(s,q,now)=>!q?.catalogSeason||eligible(s,q,now)
+ return {request,collect,accepts,spare,keep}
 }
 export const catalogSeasons=bindCatalogSeasons(JSON.parse(readFileSync(new URL('./catalog-seasons.json',import.meta.url))))

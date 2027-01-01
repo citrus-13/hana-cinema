@@ -457,6 +457,16 @@ export function mediaPauses(state,now){
 }
 // The existing schedule visits every local hour. A late or coalesced run
 // still refreshes the general discovery rotation before it gets stale.
+// Only spend leftover time after other checks. Reserve three minutes for
+// references, recovery and publication and at least 12 s per extra target.
+export function seasonHeadroom(job,results,remaining,occupied){
+ if(!job.accelerate||job.dry||!Number.isFinite(remaining)||!Number.isSafeInteger(occupied)||occupied<0)return 0
+ const attempts=results.filter(t=>t&&t.error!=='deferred')
+ const ok=attempts.filter(t=>t.ok).length
+ if(ok<12||ok*2<attempts.length)return 0
+ const cap=job.fill?240:job.daily?184:140
+ return Math.max(0,Math.min(16,cap-occupied,Math.floor((remaining-180000-occupied*4000)/12000)))
+}
 export function maintenanceMode(request,state,now){
  if(request!=='rotate')return request
  const age=now-state.lastDiscoveryAt
@@ -596,6 +606,15 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
    [...review,...batch.reviews],pause.pausedHosts,results,leftAt-playbackStarted,deadline-leftAt-occupied*2400)
   stats.sharedQueue={available:shared.length,selected:rest.length}
   batch.candidates.push(...rest)
+ }
+ const spareLimit=stats.feeds?seasonHeadroom(job,results,deadline-Date.now(),batch.reviews.length+batch.candidates.length):0
+ if(spareLimit){
+  const extra=catalogSeasons.spare(state,[...(state.batchQueue||[]),...state.queue],now,spareLimit,{
+   pending:[...pending,...batch.candidates],reviews:[...review,...batch.reviews],paused:pause.pausedHosts})
+  if(extra.length){
+   stats.seasonTopUp=extra.length
+   batch.candidates.push(...extra)
+  }
  }
  const more=[...batch.reviews.map(t=>({url:t.l.url,provider:t.l.provider,samples:t.samples})),...batch.candidates.map(newTarget)]
  const moreReports=more.length?await run(more,options):[]
@@ -784,8 +803,11 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
  if(!job.dry)stats.shortRechecks=rememberFailures(state,tested,now,adopted,pause.pausedHosts)
  const attempted=new Set(tested.map(t=>t.q.ep.url))
- state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
- if(job.accelerate)saveBatch(state,batchTested.filter(t=>t.q.group!=='pair'),attempted)
+ state.queue=state.queue.filter(q=>!attempted.has(q.ep.url)&&catalogSeasons.keep(state,q,now))
+ if(job.accelerate){
+  saveBatch(state,batchTested.filter(t=>t.q.group!=='pair'),attempted)
+  state.batchQueue=state.batchQueue.filter(q=>catalogSeasons.keep(state,q,now))
+ }
  // Avoid indefinite growth of the pending repair queue.
  for(const id of Object.keys(state.retry))if(state.retry[id]<now-14*day)delete state.retry[id]
  state.catalog.films.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))

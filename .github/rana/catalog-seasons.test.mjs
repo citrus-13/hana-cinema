@@ -4,12 +4,12 @@ import {readFileSync} from 'node:fs'
 import {digest,plan} from './rules.mjs'
 import {bindCatalogSeasons} from './catalog-seasons.mjs'
 import {groupRequests,reviewSeasonListings} from './discovery.mjs'
-import {newTarget} from './run.mjs'
+import {newTarget,seasonHeadroom} from './run.mjs'
 const now=Date.parse('2027-01-01T14:00:00Z')
 const spec=JSON.parse(readFileSync(new URL('./catalog-seasons.json',import.meta.url)))
 const id='63c3dacbf2c3af08d0d9'
 const hash=v=>digest(JSON.stringify(v))
-const addr=(num,k)=>'https://'+(num===23?'hd.kuktxu.com':'hn.bfvvs.com')+'/fixture/a'+k+'/index.m3u8'
+const addr=(num,k)=>'https://'+(num===23?'hd.kuktxu.com':'hn.bfvvs.com')+'/fixture/'+num+'/a'+k+'/index.m3u8'
 const f={id,title:'三体第一季',kind:'剧集',year:'2024',area:'美国',genres:'欧美剧',director:'导演甲',actors:'甲,乙,丙',episodeCount:8}
 const keys=Array.from({length:8},(_,i)=>i+1)
 const episodes=keys.map(k=>({key:String(k),title:'第0'+k+'集',lines:[
@@ -127,4 +127,68 @@ test('Revisit known gaps during discovery without widening chart, publication or
   assert.equal(reviewSeasonListings(job),['fill','daily','bootstrap'].includes(mode))
   assert(!reviewSeasonListings({...job,dry:true,accelerate:true}))
  }
+})
+
+test('Unused slots retain both verified candidates, but only one runs per episode',()=>{
+ const s=state(),pool=rows.flatMap((r,i)=>live.collect(s,22+i,[r],now))
+ assert.equal(pool.length,12)
+ const store=live.spare(s,pool.concat(pool),now,30,{store:true})
+ assert.equal(store.length,12)
+ assert.equal(live.spare(s,pool,now,2,{store:true}).length,2)
+ const extras=live.spare(s,store,now,16)
+ assert.equal(extras.length,6)
+ assert.equal(new Set(extras.map(q=>q.ep.key)).size,6)
+ assert.equal(live.spare(s,pool,now,0).length,0)
+ const skip=live.spare(s,store,now,16,{pending:[extras[0]],reviews:[{
+  film:f,ep:extras[1].ep,l:{url:extras[1].ep.url}
+ }],paused:new Set(['hn.bfvvs.com'])})
+ assert.equal(skip.length,4)
+ assert(skip.every(q=>q.num===23&&!extras.slice(0,2).some(t=>t.ep.key===q.ep.key)))
+ assert(!live.spare(s,pool,now,16,{paused:new Set(['hn.bfvvs.com','hd.kuktxu.com'])}).length)
+})
+test('Cache entries recheck identity, source changes, 36-hour age, holds and full playback',()=>{
+ const s=state(),q=live.collect(s,23,[rows[1]],now)[0],k=digest(q.ep.url)
+ for(const mod of [{at:now+1},{at:now-36*3600000},{num:19},{catalogSeason:false},{x:null},{ep:null},
+  {row:{...q.row,externalId:'0023'}},{ep:{...q.ep,key:'4'}},{x:{...q.x,localId:'changed'}}]){
+  assert.equal(live.spare(s,[{...q,...mod}],now,1).length,0)
+ }
+ for(const field of ['failedParts','overlayHits','misses','probeRetry']){
+  const state={...s,[field]:{[k]:field==='probeRetry'?now+30000:now-30000}}
+  assert(!live.spare(state,[q],now,1).length)
+ }
+ assert(live.spare(s,[q],now+1000,1).length)
+ assert(!live.accepts(s,q,{...playback,frameChecks:2},now+1000))
+ s.items[id][0].lines[1].state='bad'
+ assert(!live.spare(s,[q],now,1).length)
+})
+test('Playback headroom cannot overrun ordinary work, the time reserve, or outages',()=>{
+ const job={accelerate:true,pairs:true}
+ const ok=Array(12).fill({ok:true}),bad=Array(13).fill({error:'timeout'})
+ assert.equal(seasonHeadroom(job,ok,999000,0),16)
+ assert.equal(seasonHeadroom(job,ok,210000,0),2)
+ assert.equal(seasonHeadroom(job,ok,999000,139),1)
+ assert.equal(seasonHeadroom(job,ok,999000,140),0)
+ assert.equal(seasonHeadroom(job,ok,180000,0),0)
+ assert.equal(seasonHeadroom(job,ok,301000,31),0)
+ assert.equal(seasonHeadroom(job,ok.slice(1),999000,0),0)
+ assert.equal(seasonHeadroom(job,[...ok,...bad],999000,0),0)
+ assert.equal(seasonHeadroom({...job,dry:true},ok,999000,0),0)
+ assert.equal(seasonHeadroom({},ok,999000,0),0)
+})
+
+test('A recovered local episode drops both cached alternatives without modifying other queues',()=>{
+ const s=state(),q=live.collect(s,23,[rows[1]],now)[0],other=live.collect(s,22,[rows[0]],now)[0]
+ assert(live.keep(s,q,now))
+ assert(live.keep(s,other,now))
+ assert(!live.keep(s,q,now+36*3600000))
+ const ep=s.items[id].find(t=>t.key===q.ep.key)
+ ep.lines.push({provider:'23',state:'ok',url:other.ep.url.replace('hn.bfvvs.com','hd.kuktxu.com')})
+ assert(!live.keep(s,other,now)) // an alias of the same path
+ ep.lines.pop()
+ ep.lines.push({provider:'23',state:'ok',url:q.ep.url})
+ assert(!live.keep(s,q,now))
+ assert(live.keep(s,other,now))
+ ep.lines.push({provider:'22',state:'ok',url:other.ep.url})
+ assert(!live.keep(s,other,now))
+ assert(live.keep(s,{group:'alternate'},now))
 })
