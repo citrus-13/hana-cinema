@@ -50,3 +50,14 @@ test('Release length, primary address, sample frames and playback must all agree
  assert(!check(ok,8208,{...entry,lines:[{...main,url:main.url.replace('original','other')}]}))
  assert(!check(ok,8208,entry,{...q,group:'standby'}))
 })
+test('The French film and its namesake series must never share a release record',async()=>{
+ const {lookupTerm}=await import('./standby.mjs')
+ const movie={title:'百分之十(电影版)',id:'36988706',year:'2026',tv:false}
+ assert.equal(lookupTerm(movie),'百分之十')
+ assert.equal(lookupTerm({...movie,id:'9990000'}),movie.title)
+ const a=cuts.lookup(27,{externalId:'157896'})
+ assert.equal(a.subject,movie.id)
+ assert.equal(a.label,'百分之十')
+ assert(a.seconds>7100&&Math.abs(a.seconds-a.reference)<=120)
+ for(const d of [{code:'157897'},{subject:'9990000'}])assert.throws(()=>featureCuts([{...a,...d}]))
+})

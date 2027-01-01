@@ -4,6 +4,7 @@ import {excluded} from './selection.mjs'
 import {playable,mainPart,paidRelease,coveredParts} from './coverage.mjs'
 import {overseas} from './series-priority.mjs'
 import {identifySeason} from './season-backfill.mjs'
+import {televisionCut} from './show-editions.mjs'
 
 // Verified subject metadata only. Every visit must obtain fresh source rows.
 const seeds=JSON.parse(readFileSync(new URL('./backlog.json',import.meta.url)))
@@ -47,6 +48,7 @@ export function expectedRuntime(x,seconds,key){
  // The same subject is sometimes attached to the live-action remake.
  // Accept known theatrical/reissue lengths only: BBFC and Disney 1994,
  // Festival de Cannes 2016 and the longer Curzon home-video cut.
+ if(x.id==='2264570'||x.id==='1476254')return x.tv===true&&x.year===(x.id==='2264570'?'2004':'1984')&&televisionCut(x.id,key,seconds)
  if(x.id===longerMovie)return x.tv===false&&x.year==='2026'&&key==='1'&&Number.isFinite(seconds)&&Math.abs(seconds-9000)<=120
  if(x.id==='1301753')return !x.tv&&x.year==='1994'&&[88,94].some(m=>Math.abs(seconds-m*60)<=180)
  if(x.id==='25977027')return !x.tv&&x.year==='2016'&&[145,168].some(m=>Math.abs(seconds-m*60)<=240)
@@ -90,7 +92,7 @@ export function backlog(state,now,large){
   const eps=f?state.items[f.id]:[]
   const parts=eps.filter(e=>mainPart(f,e,now))
   const keys=new Set(parts.filter(e=>playable(e)||x.preferHD&&e.lines.some(l=>reviewedFallback(f,e,l))).flatMap(coveredParts))
-  const total=state.episodeTotals?.[x.id]||x.total
+  const total=x.id==='2264570'?37:state.episodeTotals?.[x.id]||x.total
   const done=x.tv?countOK(total)&&Array.from({length:total},(_,i)=>String(i+1)).every(k=>keys.has(k)):keys.size>0
   const target={...x,total,keys,done,...(f?{film:{id:f.id}}:{})}
   if(x.tv&&f?.actors&&!target.cast)target.cast=f.actors.split(/[,，/、|]/u)
@@ -167,6 +169,8 @@ export function missingRow(row,x){
   return x.alias&&norm(row.title)===norm(x.alias)?{...row,title:x.title}:row
  }
  if(row.kind!=='剧集')return
+ if(x.id==='2264570'&&(x.year!=='2004'||row.area!=='日本'||row.title!==x.title||!twoCredits(row,x)||
+    ![37,38].includes(row.episodes.length)||row.episodes.some((e,i)=>e.key!==String(i+1)||!numberedEpisode(e,row.episodes.length))))return
  const a=identifySeason(row.title),b=identifySeason(x.title)
  // A catalog may append first season to an unsuffixed official title.
  // Accept only a named edition with matching actors and every numbered part.

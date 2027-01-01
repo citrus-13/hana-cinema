@@ -226,7 +226,7 @@ async function pageProbe({ url, provider, timeout, samples = 0 }) {
         hls.on(Engine.Events.ERROR, (_, data) => {
           const status=Number(data.response?.code)
           if (status===429) { void finish('rateLimited'); return }
-          if (status===401 || status===403) { void finish('accessDenied'); return }
+          if (status===401 || status===403 || status===418 || status===451) { void finish('accessDenied'); return }
           if (data.fatal || ['manifestLoadError', 'levelLoadError', 'fragLoadError'].includes(data.details)) {
             const stage = /^manifest/i.test(data.details) ? 'manifest' : /^level/i.test(data.details) ? 'level' :
               /^frag/i.test(data.details) ? 'segment' : 'stream'

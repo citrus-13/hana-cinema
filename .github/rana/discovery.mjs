@@ -354,7 +354,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     report.errors++;stats.feedErrors++
     report.reason=error.httpStatus?'HTTP '+error.httpStatus:
      error.message==='Catalog request timed out'?'timeout':'request/parse'
-    if([401,403,418,429].includes(error.httpStatus)){
+    if([401,403,418,429,451].includes(error.httpStatus)){
      if(!plan.dry){state.pairCooldown??={};state.pairCooldown[p.line]=now+86400000}
      break
     }

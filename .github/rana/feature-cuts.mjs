@@ -11,7 +11,7 @@ export function featureCuts(records){
  const index=new Map()
  for(const a of records){
   const key=a.site+'|'+a.code
-  if(index.has(key)||![8,15,23,251].includes(a.site)||!/^[1-9]\d{0,11}$/.test(a.code)||
+  if(index.has(key)||![8,15,23,251].includes(a.site)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
     !/^[1-9]\d{4,9}$/.test(a.subject)||!a.title||!a.label||a.title===a.label||
     ![a.pin,a.main].every(v=>/^[a-f0-9]{64}$/.test(v))||
     ![a.seconds,a.reference].every(v=>Number.isSafeInteger(v)&&v>=3600&&v<28800)||

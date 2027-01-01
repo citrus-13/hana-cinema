@@ -277,6 +277,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   if(track&&(excluded(track)||(!byId.has(x.id)&&track.date>dayInChina(now)&&!(track.digital&&track.digital<=dayInChina(now)))))continue
   if(r?.overlay===true||!durationMatches(q,r?.duration))continue
   if(watchedMovie(x.id)&&!candidatePassed({q,r}))continue
+  if(x.id==='2264570'&&(!r?.ok||r.overlay!==false||!(r.frameChecks>=3)))continue
   if(track?.minutes&&!x.tv&&Math.abs(r.duration-track.minutes*60)>Math.max(300,track.minutes*6))continue
   let f=byId.get(x.id)
   if(x.localId){
@@ -381,7 +382,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -672,7 +673,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  if(stats.sharedQueue)stats.sharedQueue.added=attemptedBatch.filter(t=>t.q.group==='pair'&&adopted.has(t.q.ep.url)).length
  const available=new Set(state.catalog.films.filter(f=>!excluded(f)&&state.items[f.id].some(ep=>mainPart(f,ep,now)&&ep.lines.some(l=>l.state==='ok'&&!onHold(l.url)))).map(f=>f.id))
  stats.chartCounts=Object.fromEntries(['movie','tv','fresh','showing','top250'].map(t=>[t,[state.catalog.board[t].length,state.catalog.board[t].filter(x=>available.has(x.film?.id)).length]]))
- if(!job.dry)rememberFailures(state,tested,now,adopted)
+ if(!job.dry)stats.shortRechecks=rememberFailures(state,tested,now,adopted,pause.pausedHosts)
  const attempted=new Set(tested.map(t=>t.q.ep.url))
  state.queue=state.queue.filter(q=>!attempted.has(q.ep.url))
  if(job.accelerate)saveBatch(state,batchTested.filter(t=>t.q.group!=='pair'),attempted)

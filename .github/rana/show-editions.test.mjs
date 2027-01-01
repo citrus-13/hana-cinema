@@ -181,7 +181,7 @@ test('Fresh comparison applies only to corresponding, verified 167-part releases
 })
 
 test('One credited lead requires the exact, signed-off KBS release and director',()=>{
- const ids=cards.filter(t=>t.cast===1)
+ const ids=cards.filter(t=>t.cast===1&&t.subject!=='1476254')
  assert.equal(ids.length,1)
  const c=ids[0],release=c.entries[0]
  assert.equal(c.subject,'38223443')
@@ -205,4 +205,51 @@ test('One credited lead requires the exact, signed-off KBS release and director'
  assert(!demo.whole({...f,episodeCount:44},22,{...row,episodes:[next]},now,true))
  assert(!demo.whole(f,22,{...row,episodes:[...episodes,{...next,url:episodes[0].url}]},now))
  assert(!demo.whole(f,22,{...row,episodes:[{...episodes[0],url:next.url},...episodes.slice(1)]},now))
+})
+
+test('Nexus preserves the TV finale but not the extra special, even on a warm queue',async()=>{
+ const {expectedRuntime,missingRow}=await import('./backlog.mjs')
+ const c=cards.find(x=>x.subject==='2264570')
+ assert.equal(c.regular,37)
+ assert.equal(c.originals.length,37)
+ assert.equal(c.entries.length,2)
+ const x={id:c.subject,title:c.title,year:c.year,tv:true,total:37,keys:new Set(['2','15']),cast:['稻田彻','堀内正美']}
+ const episodes=Array.from({length:38},(_,i)=>episode(i+1))
+ const row={title:c.title,year:c.year,area:c.area,kind:'剧集',subjectId:c.subject,actors:x.cast.join(','),episodes}
+ const remain=missingRow(row,x)
+ assert.equal(remain.episodes.length,35)
+ assert.equal(remain.episodes.at(-1).key,'37')
+ for(const d of [{actors:'稻田彻'},{area:'美国'},{title:'奈克瑟斯奥特曼特别篇'},{episodes:episodes.slice().reverse()}])
+  assert(!missingRow({...row,...d},x))
+ assert(expectedRuntime(x,1495,'37'))
+ assert(!expectedRuntime(x,2714,'37'))
+ assert(!expectedRuntime(x,1495,'38'))
+ const q={x,showEdition:true,ep:{key:'37'}}
+ const r={ok:true,duration:1460,overlay:false,frameChecks:3}
+ assert(showTiming(q,r,1495))
+ assert(!showTiming({...q,ep:{key:'38'}},r,1495))
+ assert(!showTiming(q,{...r,duration:2714},2767))
+ for(const d of [{regular:38},{originals:[]},{primary:'8'},{size:37},{entries:[c.entries[0]]}])
+  assert.throws(()=>buildShows([{...c,...d}]))
+})
+test('Granada alternate is tied to all seven originals, including the director and the seventh story',()=>{
+ const c=cards.find(x=>x.subject==='1476254'),rec=c.entries[0]
+ assert.equal(c.regular,7)
+ assert.equal(rec.parts.length,13)
+ const q={x:{id:c.subject},showEdition:true,ep:{key:'7'}}
+ const r={ok:true,duration:3245,overlay:false,frameChecks:3}
+ assert(showTiming(q,r,3332))
+ assert(!showTiming({...q,ep:{key:'8'}},r,3332))
+ assert(!showTiming(q,{...r,duration:1811},1815))
+ for(const d of [{regular:13},{originals:c.originals.slice(1)},{primary:'15'},{category:'动漫'},{entries:[{...rec,source:'25701'}]}])
+  assert.throws(()=>buildShows([{...c,...d}]))
+})
+test('The London release is limited to the exact sixth-season listing and the six matching reviewed episodes',()=>{
+ const c=cards.find(x=>x.subject==='37809855')
+ assert.equal(c.entries[0].parts.length,6)
+ assert.equal(c.cast,2)
+ assert.equal(c.entries[0].source,'166159')
+ assert.equal(c.display,'伦敦只有谋杀第六季')
+ for(const d of [{display:'伦敦只有谋杀第五季'},{size:10},{area:'英国'},{year:'2025'},{entries:[{...c.entries[0],num:22}]}])
+  assert.throws(()=>buildShows([{...c,...d}]))
 })

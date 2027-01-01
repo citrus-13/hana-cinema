@@ -203,22 +203,24 @@ function select(idx,row,num){
  if(!f||!idx.ready.has(f.id)||f.doubanId&&idx.byId.get(f.doubanId)!==f||!match(f,row,num))return
  return f
 }
-function standbySlot(state,idx,f,ep,num,now){
+function standbySlot(state,idx,f,ep,num,now,audit){
  if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!(/^[1-9]\d{0,2}$/.test(ep.key)||doublePart(ep))||
     onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
  const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
  if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
  if(!independent(f,original,ep.url,num,state,now))return
  const h=digest(ep.url)
- if((state.failedParts?.[h]||0)>now-24*hour||(state.overlayHits?.[h]||0)>now-14*24*hour||
-    (state.probeRetry?.[h]||0)>now||state.misses?.[h])return
+ const held=(state.overlayHits?.[h]||0)>now-14*24*hour?'overlay':
+  (state.failedParts?.[h]||0)>now-24*hour?'priorCheck':
+  (state.probeRetry?.[h]||0)>now?'deferred':state.misses?.[h]?'miss':''
+ if(held){audit?.(f,ep,num,held);return}
  const bound=episodeBinding(ep.url)
  if(bound&&(bound.id!==f.id||bound.key!==ep.key||bound.provider!==String(num)))return
  if(pairBinding(ep.url)&&!pairMatches(f,ep,ep.url,num))return
  return original
 }
 // Store only the matching public identity, never an entire provider response.
-export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
+export function pairRows(state,idx,num,row,now,at=now,fromCache=false,audit){
  if(row?.episodes?.length===2&&['电影','动漫'].includes(row.kind)){
   row=movieTrack(idx.byId.get(row.subjectId),row,num)
   if(!row)return []
@@ -248,7 +250,7 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false){
   if(binding&&(idx.byTitle.get(titleID(f))!==f||!fromCache&&
     (row.episodes.length!==binding.rec.size||row.episodes.some((e,i)=>e.key!==String(i+1)))))continue
   if(f.kind==='电影'&&!audioIdentity(f,slim,ep,num))continue
-  const slot=standbySlot(state,idx,f,ep,num,now)
+  const slot=standbySlot(state,idx,f,ep,num,now,audit)
   if(!slot||!mainPart(row,ep,now)||!samePart(f,slot,ep,row.subjectId))continue
   if(edition&&!shows.agrees(f,slot,num,slim,ep))continue
   if(binding&&!localEditions.same(binding,f,slot,slim,ep,num))continue
@@ -506,6 +508,16 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
   group.push({id:x.id,exact})
   fallback.set(term,group)
  }
+ // Emit bounded counts only. Distinguish temporary failures from
+ // deliberate overlay holds even when several searches returned a match.
+ const seenHolds=new Set(),holdCounts=new Map()
+ const hold=(f,ep,num,reason)=>{
+  if(!/^[1-9]\d{4,9}$/.test(f.doubanId))return
+  const key=f.doubanId+'|'+num+'|'+reason,item=key+'|'+ep.key
+  if(seenHolds.has(item))return
+  seenHolds.add(item)
+  holdCounts.set(key,(holdCounts.get(key)||0)+1)
+ }
  let extraSearches=0,extraMatches=0
  const cooldown=s.pairCooldown??={}
  const active=sites.filter(p=>!(cooldown[p.line]>now&&cooldown[p.line]<=now+24*hour))
@@ -535,7 +547,7 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
     const hits=new Set()
     const offer=row=>{
      numbering?.offer(p.line,row)
-     const rowsForFilm=pairRows(s,idx,p.line,row,now)
+     const rowsForFilm=pairRows(s,idx,p.line,row,now,now,false,hold)
      directory?.learn(p.line,row,rowsForFilm)
      m.matched+=rowsForFilm.length
      if(extra)extraMatches+=rowsForFilm.length
@@ -556,7 +568,7 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
     m.errors++;consecutive++
     const code=Number(error.httpStatus)
     m.reason=Number.isInteger(code)&&code>=100&&code<=599?'HTTP '+code:'transport'
-    if([401,403,418,429].includes(code)){cooldown[p.line]=now+24*hour;break}
+    if([401,403,418,429,451].includes(code)){cooldown[p.line]=now+24*hour;break}
     if(consecutive>=3||m.errors>=6){cooldown[p.line]=now+3*hour;break}
    }
   }
@@ -572,6 +584,7 @@ export async function discoverPairs(s,job,stats,now,{fetcher=fetchFeed,wait=dela
  const correction=numbering?.plan()
  const pool=[...found.values()].filter(q=>!correction||q.x.id!=='2360882'||q.ep.key!=='167')
  const pilot=job.pilots?await pilotSearch(s,focus.ordered,now,stats,{fetcher,wait,large:true,deadline:deadline+40000,ordinary:new Set(pool.map(routeID))}):[]
+ if(holdCounts.size)stats.heldEpisodes=Object.fromEntries([...holdCounts].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,20))
  stats.pairSearch={cached,extraSearches,extraMatches,unique:new Set(pool.map(routeID)).size,candidates:pool.length,cooled:sites.length-active.length,
   focusTerms:focus.size,focusGaps:focus.need,protectionPicks:focus.protectionPicks,filmPicks:focus.filmPicks,localPicks:focus.localPicks,
   focusFound:new Set([...pool,...pilot].filter(q=>focus.ids.has(q.x.id)).map(routeID)).size}

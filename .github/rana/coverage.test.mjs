@@ -180,3 +180,29 @@ test('consecutive merged episode keys sort by the first real episode and count b
  assert.equal(m.newParts,3)
  assert.equal(coveragePlan(s,now).gaps,0)
 })
+
+test('Only one early recheck per day after a temporary error on an independently verified origin',async()=>{
+ const {digest}=await import('./rules.mjs')
+ const start=Date.parse('2026-12-27T18:00:00Z'),hour=3600000
+ const link=(key,r,host='media.example.org')=>({q:{group:'pair',ep:{key,url:'https://'+host+'/'+key+'/index.m3u8'}},r})
+ const ok=link('1',{ok:true,overlay:false,frameChecks:3})
+ const temporary=link('2',{ok:false,error:'hlsError',mediaStage:'segment-server'})
+ const slow=link('3',{ok:false,error:'timeout'})
+ const adopted=new Set([ok.q.ep.url]),s={}
+ const failures=[{ok:false,error:'blockedRequest'},{ok:false,error:'rateLimited'},{ok:false,error:'accessDenied'}]
+ const notEligible=[{ok:false,error:'hlsError',mediaStage:'segment-missing'},{ok:false,error:'hlsError',mediaStage:'manifest-transport'},
+  {ok:false,error:'overlay',overlay:true},{ok:true,overlay:false,frameChecks:3}]
+ const batch=[ok,temporary,slow,link('4',slow.r,'other.example.org'),...notEligible.map((r,i)=>link(String(i+5),r))]
+ assert.equal(rememberFailures(s,batch,start,adopted),2)
+ const key=digest(temporary.q.ep.url)
+ assert.equal(s.probeRetry[key],start+3*hour)
+ assert(!s.failedParts[key])
+ assert.equal(Object.keys(s.failedParts).length,5)
+ assert.equal(rememberFailures(s,[ok,temporary],start+4*hour,adopted),0)
+ assert.equal(s.failedParts[key],start+4*hour)
+ assert.equal(rememberFailures(s,[ok,temporary],start+29*hour,adopted),1)
+ for(const r of failures)assert.equal(rememberFailures({},[...batch,link('9',r)],start,adopted),0)
+ assert.equal(rememberFailures({},batch,start,new Set()),0)
+ assert.equal(rememberFailures({},batch,start,adopted,new Set(['media.example.org'])),0)
+ assert.equal(rememberFailures({},[ok,...Array.from({length:22},(_,i)=>link(String(i+2),slow.r))],start,adopted),16)
+})

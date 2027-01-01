@@ -106,20 +106,41 @@ export function overlayHolds(records,now){
  return Object.fromEntries(Object.entries(records||{}).filter(([id,at])=>
   /^[0-9a-f]{64}$/.test(id)&&Number.isSafeInteger(at)&&at>now-14*86400000&&at<=now).slice(-2000))
 }
-export function rememberFailures(state,results,now,adopted){
+// A late segment failure on an otherwise healthy host need not consume a
+// full day. Offer one earlier recheck in an existing pass. Require verified
+// success on the same origin. Do not retry access failures, missing files,
+// blocked requests, unknown manifests, rejected cuts or suspect overlays.
+export function rememberFailures(state,results,now,adopted,paused=new Set()){
  const cutoff=now-24*3600000
  const failed=Object.entries(state.failedParts||{}).filter(([,at])=>at>cutoff)
  const held=overlayHolds(state.overlayHits,now)
+ const retried=Object.fromEntries(Object.entries(state.retestedOrigins||{}).filter(([k,at])=>
+  /^[0-9a-f]{64}$/.test(k)&&Number.isSafeInteger(at)&&at>cutoff&&at<=now))
+ const host=q=>{try{return new URL(q.ep.url).hostname}catch{return ''}}
+ const proven=new Set(),blocked=new Set(paused)
+ for(const {q,r} of results){
+  if(r?.ok&&adopted?.has(q.ep.url)&&r.overlay===false&&r.frameChecks>=2)proven.add(host(q))
+  if(['accessDenied','rateLimited','blockedRequest'].includes(r?.error))blocked.add(host(q))
+ }
+ let queued=0
  const retry=Object.fromEntries(Object.entries(state.probeRetry||{}).filter(([,at])=>at>now&&at<=now+3*3600000))
  for(const {q,r} of results)if(r?.error!=='deferred'&&(!r?.ok||adopted&&!adopted.has(q.ep.url))){
   const key=digest(q.ep.url)
   if(r?.overlay===true)held[key]=now
   if(r?.error==='screenUnavailable'||r?.error==='browserUnavailable')retry[key]=now+3*3600000
-  else failed.push([key,now])
+  else if(queued<16&&['pair','standby'].includes(q.group)&&host(q)&&proven.has(host(q))&&!blocked.has(host(q))&&
+    r?.ok===false&&!r.overlay&&!held[key]&&!retried[key]&&!(state.failedParts?.[key]>cutoff)&&
+    (r.error==='timeout'||r.error==='hlsError'&&['segment-server','segment-transport'].includes(r.mediaStage))){
+   retry[key]=now+3*3600000
+   retried[key]=now
+   queued++
+  }else failed.push([key,now])
  }
+ if(queued||state.retestedOrigins)state.retestedOrigins=Object.fromEntries(Object.entries(retried).slice(-600))
  state.probeRetry=Object.fromEntries(Object.entries(retry).slice(-1000))
  state.overlayHits=overlayHolds(held,now)
  state.failedParts=Object.fromEntries(failed.slice(-9000))
+ return queued
 }
 
 const partOrder={上:'1',中:'2',下:'3'}

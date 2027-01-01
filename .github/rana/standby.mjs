@@ -54,6 +54,7 @@ const preciseTerms=new Map([
  ['27031389','去他的世界第一季'],['30137085','信号 长期未解决事件搜查组']
 ])
 export const lookupTerm=x=>{
+ if(!x.tv&&x.id==='36988706'&&x.year==='2026'&&norm(x.title)==='百分之十电影版')return '百分之十'
  if(!x.tv)return x.title
  // Some catalogs use the alternative translation of the season subtitle.
  // A family query is only a way to find the original, unmodified listing.
@@ -272,7 +273,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
      candidates.push(q);seen.add(q.ep.url);occupied.add(partID(q))
     }
    }catch(error){
-    if([401,403,418,429].includes(error.httpStatus))metrics.denied=true
+    if([401,403,418,429,451].includes(error.httpStatus))metrics.denied=true
    }
   }
   // One proven directory can resolve a small group of titles for the
@@ -304,7 +305,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
      if(t.keys.every(k=>occupied.has(t.id+'|'+k)))complete.add(t.id)
     }
    }catch(error){
-    if([401,403,418,429].includes(error.httpStatus))metrics.denied=true
+    if([401,403,418,429,451].includes(error.httpStatus))metrics.denied=true
    }
   }
   const pending=complete.size?queries.filter(([query,match])=>{
@@ -339,7 +340,7 @@ export async function pilotSearch(state,targets,now,stats,{fetcher,wait,large=fa
      }
     }
    }catch(error){
-    if([401,403,418,429].includes(error.httpStatus)){metrics.denied=true;break}
+    if([401,403,418,429,451].includes(error.httpStatus)){metrics.denied=true;break}
     if(metrics.requests-metrics.responses>=2)break
    }
   }
