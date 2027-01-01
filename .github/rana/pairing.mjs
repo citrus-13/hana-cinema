@@ -1,3 +1,4 @@
+import {episodeCuts} from './episode-cuts.mjs'
 import {releaseCheck} from './runtime-review.mjs'
 import {cuts} from './feature-cuts.mjs'
 import {names,titleID,sameCredits,firstSeason,completeSeason} from './season-identity.mjs'
@@ -118,7 +119,7 @@ function samePart(f,a,b,subjectId){
   coveredParts(a).join(',')===coveredParts(b).join(',')
 }
 export function needsReference(q){
- return !!q.runtimeReview||!!cuts.lookup(q.num,q.row)||q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
+ return !!q.episodeCut||!!q.runtimeReview||!!cuts.lookup(q.num,q.row)||q.need==='unconfirmed'||!!q.showEdition||!!q.omittedSeason||!!q.localEdition||!!q.reviewedMovie||!!q.row?.audioEdition||yearCandidate(q)||q.group==='pair'&&(q.row.kind==='动漫'||doublePart(q.ep))
 }
 // On missing runtime, compare with the current primary by actual playback.
 // These are positive-only checks. A regional failure must not hurt it.
@@ -131,13 +132,17 @@ export function referenceChecks(s,pending,limit=16){
   const film=films.get(q.x.film?.id)
   const ep=film&&s.items[film.id].find(e=>e.key===q.ep.key)
   const l=q.runtimeReview?releaseCheck.anchor(film,ep):ep&&readyRoutes(ep,film)[0]
-  const minimum=q.showEdition||q.omittedSeason||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
+  const minimum=q.episodeCut||q.showEdition||q.omittedSeason||q.localEdition?900:q.need==='unconfirmed'&&film?.kind==='剧集'&&!doublePart(q.ep)?420:3600
   if(!l||seen.has(l.url)||!mediaOK(l.url,l.provider)||!q.runtimeReview&&s.timings[digest(l.url)]>=minimum&&!compareIntervals(q,l))continue
   seen.add(l.url);out.push({film,ep,l,reference:true,minimum,...(q.localEdition?{historical:true}:{})})
  }
  return out
 }
 export function admitPair(f,entry,q,r,prior,state,now,referenceReports){
+ const pinned=episodeCuts.lookup(q.num,q.row,q.ep)
+ if(q.episodeCut||pinned){
+  if(!pinned||!f||!entry||!episodeCuts.verified(f,entry,readyRoutes(entry,f)[0],q,r,prior))return false
+ }
  const edition=shows.find(q.num,q.row)
  if(cuts.lookup(q.num,q.row)&&!cuts.verified(f,entry,q,r,prior))return false
  if(edition||q.showEdition){
@@ -153,11 +158,11 @@ export function admitPair(f,entry,q,r,prior,state,now,referenceReports){
  if(!f||!entry||!r?.ok||r?.overlay!==false||!Number.isInteger(r.frameChecks)||
     r.frameChecks<(!q.x.tv||q.ep.key==='1'||doublePart(q.ep)?3:2)||r.width<640||r.height<360||
     !ordinary.has(q.num)||f.credit||!(f.kind==='电影'||overseas(f))||
-    id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||!samePart(f,entry,q.ep,q.row.subjectId)||
+    id(f)!==q.x.id||q.x.tv!==(f.kind==='剧集')||!pinned&&!samePart(f,entry,q.ep,q.row.subjectId)||
     !binding&&!edition&&!match(f,{...q.row,episodes:[q.ep]},q.num)||!mediaOK(q.ep.url,q.num)||onHold(q.ep.url)||
     !episodeEligible(f,entry)||!episodeEligible(f,q.ep)||paidRelease(q.ep))return false
  if(f.kind==='电影'&&(!audioIdentity(f,q.row,q.ep,q.num)||q.row.audioEdition&&!confirmedTrack(f,entry,q,r,prior)))return false
- if(!edition&&(f.kind!==q.row.kind||doublePart(q.ep)||featureYear(f,{...q.row,episodes:[q.ep]},q.num))&&
+ if(!pinned&&!edition&&(f.kind!==q.row.kind||doublePart(q.ep)||featureYear(f,{...q.row,episodes:[q.ep]},q.num))&&
     (q.group!=='pair'||!Number.isFinite(prior)||!Number.isFinite(r.duration)||prior<3600||r.duration<3600||
      Math.abs(prior-r.duration)>Math.max(120,prior*.05)))return false
  if(pairBinding(q.ep.url)&&(!pairMatches(f,entry,q.ep.url,q.num)||q.row.subjectId!==f.doubanId))return false
@@ -203,11 +208,11 @@ function select(idx,row,num){
  if(!f||!idx.ready.has(f.id)||f.doubanId&&idx.byId.get(f.doubanId)!==f||!match(f,row,num))return
  return f
 }
-function standbySlot(state,idx,f,ep,num,now,audit){
- if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!(/^[1-9]\d{0,2}$/.test(ep.key)||doublePart(ep))||
+function standbySlot(state,idx,f,ep,num,now,audit,pinned){
+ if(!ordinary.has(num)||!mediaOK(ep.url,num)||idx.allURLs.has(ep.url)||!ep.key||!(/^[1-9]\d{0,2}$/.test(ep.key)||doublePart(ep)||pinned)||
     onHold(ep.url)||flagged(f,ep)||!mainPart(f,ep,now)||!episodeEligible(f,ep))return
  const es=state.items[f.id],original=es.find(e=>e.key===ep.key)
- if(!original||!single(state,f,original,now)||overlapsPair(es,ep))return
+ if(!original||!single(state,f,original,now)||!pinned&&overlapsPair(es,ep))return
  if(!independent(f,original,ep.url,num,state,now))return
  const h=digest(ep.url)
  const held=(state.overlayHits?.[h]||0)>now-14*24*hour?'overlay':
@@ -250,14 +255,16 @@ export function pairRows(state,idx,num,row,now,at=now,fromCache=false,audit){
   if(binding&&(idx.byTitle.get(titleID(f))!==f||!fromCache&&
     (row.episodes.length!==binding.rec.size||row.episodes.some((e,i)=>e.key!==String(i+1)))))continue
   if(f.kind==='电影'&&!audioIdentity(f,slim,ep,num))continue
-  const slot=standbySlot(state,idx,f,ep,num,now,audit)
-  if(!slot||!mainPart(row,ep,now)||!samePart(f,slot,ep,row.subjectId))continue
+  const pinned=episodeCuts.lookup(num,slim,ep)
+  const slot=standbySlot(state,idx,f,ep,num,now,audit,pinned)
+  if(!slot||!mainPart(row,ep,now)||!pinned&&!samePart(f,slot,ep,row.subjectId))continue
+  if(pinned&&!episodeCuts.matches(f,slot,readyRoutes(slot,f)[0],num,slim,ep))continue
   if(edition&&!shows.agrees(f,slot,num,slim,ep))continue
   if(binding&&!localEditions.same(binding,f,slot,slim,ep,num))continue
   if(pairBinding(ep.url)&&row.subjectId!==f.doubanId)continue
   if(!acceptable({...slim,episodes:[ep]},num))continue
   const part={key:ep.key,title:ep.title,url:ep.url}
-  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot,state,now),...(binding?{localEdition:true}:edition?{showEdition:true}:{})})
+  out.push({x:target(f),ep:part,row:slim,num,at,score:0,group:'pair',need:routeNeed(f,slot,state,now),...(pinned?{episodeCut:true}:binding?{localEdition:true}:edition?{showEdition:true}:{})})
  }
  return out
 }

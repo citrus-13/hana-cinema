@@ -113,6 +113,7 @@ export function searchCursors(state){
   const value=state?.[key]
   if(typeof value==='string'&&value.length<=128&&/^[\p{L}\p{N}|]+$/u.test(value))out[key]=value
  }
+ if(Number.isInteger(state?.featureQueryIndex)&&state.featureQueryIndex>=0&&state.featureQueryIndex<6)out.featureQueryIndex=state.featureQueryIndex
  if(Number.isInteger(state?.comedyOffset)&&state.comedyOffset>=0&&state.comedyOffset<8)out.comedyOffset=state.comedyOffset
  const totals=Object.entries(state?.episodeTotals||{}).filter(([id,n])=>/^\d{5,10}$/.test(id)&&Number.isInteger(n)&&n>=1&&n<=400)
  if(totals.length)out.episodeTotals=Object.fromEntries(totals.slice(-3000))

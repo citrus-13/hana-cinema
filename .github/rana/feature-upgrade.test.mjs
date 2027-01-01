@@ -86,10 +86,12 @@ test('the 150-minute feature cannot consume a translated search or admit another
  const f={...s.catalog.films[0],id:key,doubanId:feature.id,title:feature.title,area:'美国',rating:'5.7'}
  s.catalog.films.push(f)
  s.items[key]=[{key:'1',title:'正片',lines:[{provider:'8',state:'ok',height:728,width:1920,url:source('short') }]}]
- for(const query of [...x.queries,x.queries[0]]){
+ for(let i=0;i<Math.max(x.queries.length,feature.queries.length)+1;i++){
+  const query=x.queries[i%x.queries.length]
   const search=backlog(s,now,true).queries
   assert(search.get(query)?.has(x.id))
-  assert(search.get(feature.title)?.has(feature.id))
+  assert(search.get(feature.queries[i%feature.queries.length])?.has(feature.id))
+  assert.equal(searchCursors(s).featureQueryIndex,(i+1)%feature.queries.length)
   assert.equal(searchCursors(s).movieQualityAfter,query)
  }
  const card={...row,kind:'电影',area:'美国',subjectId:feature.id,title:feature.title}
@@ -108,5 +110,30 @@ test('the 150-minute feature cannot consume a translated search or admit another
   assert(!candidatePassed({q,r:{...r,...change}}))
  assert(!candidatePassed({q:{...q,num:22},r:{...r,height:728}}))
  Object.assign(s.items[key][0].lines[0],{width:1920,height:1080,adSignals:0})
- assert(!backlog(s,now,true).queries.get(feature.title)?.has(feature.id))
+ assert(![...backlog(s,now,true).queries.values()].some(list=>list.has(feature.id)))
+})
+
+test('alternate spellings rotate independently and only bounded cursors are retained',()=>{
+ for(const bad of [null,undefined,-1,6,'secret',.5,NaN])assert(!('featureQueryIndex' in searchCursors({featureQueryIndex:bad})))
+ for(let i=0;i<6;i++)assert.equal(searchCursors({featureQueryIndex:i}).featureQueryIndex,i)
+ const x=watchedMovie('36011202')
+ const exact={...row,kind:'电影',area:'美国',subjectId:x.id,title:'復仇者聯盟：末日崛起'}
+ assert(movieEdition(exact,x))
+ for(const change of [{title:'復仇者聯盟：末日崛起 預告片'},{subjectId:'26100958'},{year:'2019'},{kind:'剧集'},{episodes:[]}])
+  assert(!movieEdition({...exact,...change},x))
+})
+test('unverified original addresses cannot take part in the extended inspection',async()=>{
+ const {originalFeatureChecks,originalResults}=await import('./run.mjs')
+ const key='8f6fa4c7c871481ea2c3',x=watchedMovie('36011202')
+ const s=fixture(),t={id:key,title:x.title,kind:'电影',year:x.year,area:'美国',doubanId:x.id,rating:'5.7'}
+ const l={state:'ok',url:source('other'),provider:'22',label:'其他'}
+ const ep={key:'1',title:'正片',lines:[l]}
+ s.catalog.films.push(t)
+ s.items[key]=[ep]
+ const before=structuredClone(s),review=[],stats={}
+ originalFeatureChecks(s,{fill:true},now,review)
+ assert.deepEqual(review,[])
+ assert.deepEqual(originalResults(s,[{featureCheck:true,film:t,l,ep,r:hd}],stats,now),[])
+ assert.deepEqual(stats,{})
+ assert.deepEqual(s,before)
 })

@@ -1,3 +1,4 @@
+import {episodeCuts} from './episode-cuts.mjs'
 import {releaseCheck} from './runtime-review.mjs'
 import {recoverReferences} from './reference-recheck.mjs'
 import {singleReport} from './single-report.mjs'
@@ -202,6 +203,54 @@ export function playbackFailures(results){
  }
  return out
 }
+// Compare the two original files at the same eight positions as later cuts.
+// A failed OCR pass is not an outage. These checks are isolated from the
+// ordinary health quorum and never cause a playable file to be demoted.
+const shortCuts=new Map([
+ ['22','35570eb92d713a39ceb32bed75103a8f2f3e7d3300ab90b9ed1b57e78445169b'],
+ ['23','8e18aa39a93c38f15ea5faa3d0e4baf95fd4ee9e09e4c391d8016f3955e84346']
+])
+const shortFeature=l=>!!l?.url&&shortCuts.get(l.provider)===digest(l.url)
+export function originalFeatureChecks(state,job,now,review){
+ if(!job.fill||job.dry||job.pairs||now-(state.featureCheckedAt||0)<day||
+    now-(state.featureAttemptAt||0)<3*3600000)return
+ const film=state.catalog.films.find(f=>f.id==='8f6fa4c7c871481ea2c3')
+ if(film?.doubanId!=='36011202'||film.year!=='2026'||film.kind!=='电影'||
+    film.title!=='复仇者联盟5'||excluded(film)||paidRelease(film))return
+ const es=state.items[film.id]
+ const ep=es?.length===1&&es[0]
+ if(!ep||ep.key!=='1'||!episodeEligible(film,ep)||paidRelease(ep)||!mainPart(film,ep,now))return
+ for(const l of readyRoutes(ep,film)){
+  if(!shortFeature(l)||!mediaOK(l.url,l.provider)||onHold(l.url)||state.probeRetry?.[digest(l.url)]>now)continue
+  const selected=review.find(t=>t.l.url===l.url)
+  if(selected&&(selected.reference||selected.backup||selected.l!==l))continue
+  const t=selected||{film,ep,l}
+  t.featureCheck=true;t.samples=8
+  if(!selected)review.push(t)
+ }
+}
+export function originalResults(state,review,stats,now){
+ const reports=review.filter(t=>t.featureCheck&&shortFeature(t.l)&&t.r&&t.r.error!=='deferred')
+ if(!reports.length)return []
+ const count=n=>Number.isFinite(n)&&n>=0?Math.round(n):0
+ state.featureAttemptAt=now
+ stats.originalFeatures=reports.map(({l,r})=>({
+  subject:'36011202',provider:Number(l.provider),ok:r.ok===true,frames:count(r.frameChecks),
+  width:count(r.width),height:count(r.height),seconds:count(r.duration),
+  overlay:typeof r.overlay==='boolean'?r.overlay:null,signals:Number.isInteger(r.adSignals)?r.adSignals:null,
+  errors:playbackFailures([r])
+ }))
+ const complete=reports.filter(({r})=>r.frameChecks===8&&r.width>0&&r.height>0&&
+  Number.isFinite(r.duration)&&Math.abs(r.duration-8536)<=4&&
+  (r.ok===true&&r.overlay===false||r.error==='overlay'&&r.overlay===true))
+ if(new Set(complete.map(t=>t.l.provider)).size===shortCuts.size)state.featureCheckedAt=now
+ for(const {l,r} of complete){
+  const suffix=' · 疑似画面广告'
+  if(r.overlay&&!l.label.includes(suffix))l.label+=suffix
+  if(!r.overlay&&l.label.includes(suffix))l.label=l.label.replace(suffix,'')
+ }
+ return complete.filter(t=>t.r.ok===true&&t.r.overlay===false)
+}
 export function resultExisting(state,tests,metrics,now){
  const affected=new Set()
  const successes=new Set(tests.filter(t=>t.r?.ok).map(t=>t.l.provider))
@@ -212,7 +261,7 @@ export function resultExisting(state,tests,metrics,now){
    const main=readyRoutes(ep,film)[0]
    const prior=main&&state.timings[digest(main.url)]
    if(!main||!distinctOrigin(main,l)||r?.overlay!==false||r?.frameChecks!==samples||
-     !checkPlayback(r,film.kind,prior)||coveredParts(ep).length>1&&r.duration<3600){
+     !checkPlayback(r,film.kind,prior)||coveredParts(ep).length>1&&r.duration<3600&&!episodeCuts.runtime(film,ep,l,r.duration)){
     if(l.state!=='ok')l.checkedAt=now
     continue
    }
@@ -270,6 +319,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
  const globalUrls=new Set(Object.values(state.items).flatMap(es=>es.flatMap(e=>e.lines.map(l=>l.url))))
  for(const {q,r} of tests){
   const {ep,x,row,num}=q
+  if(q.episodeCut&&(q.group!=='pair'||!episodeCuts.lookup(num,row,ep)))continue
   if(q.runtimeReview&&(num!==251||q.group!=='standby'||q.at!==now||!x.film?.id))continue
   if(q.reviewedMovie&&(num!==251||!x.localId||q.group!=='standby'))continue
   if(differentCut(row,num)||paidRelease(row)||!mainPart(row,ep,now)||excluded(x)||excluded(row)||!mediaOK(ep.url,num)||globalUrls.has(ep.url)||onHold(ep.url))continue
@@ -301,8 +351,10 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   if(row.kind==='综艺'&&(r?.duration<900||f&&!sameNumbering(state.items[f.id],ep)))continue
   if(row.kind==='剧集'){
    if(ep.key==='1-2'&&!/^第0?1[-+至]0?2集$/.test(ep.title))continue
-   if(coveredParts(ep).length>1&&r?.duration<3600)continue
-   if(f&&overlapsPair(state.items[f.id],ep))continue
+   // Only the already existing, verified exact cut can reuse a key
+   // which coexists with an older combined or split selector.
+   if(!q.episodeCut&&coveredParts(ep).length>1&&r?.duration<3600)continue
+   if(!q.episodeCut&&f&&overlapsPair(state.items[f.id],ep))continue
   }
   if(!checkPlayback(r,x.tv?'剧集':knownShort?'短片':'电影',prior||(knownShort?1762:0)))continue
   if(!f){
@@ -333,7 +385,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   if(inspectedFeature(q))for(const old of ranked){
    if(old===line||old.label.includes('分钟版'))continue
    if(state.timings[digest(old.url)]&&Math.abs(state.timings[digest(old.url)]-8536)>4)continue
-   if(['8e18aa39a93c38f15ea5faa3d0e4baf95fd4ee9e09e4c391d8016f3955e84346','35570eb92d713a39ceb32bed75103a8f2f3e7d3300ab90b9ed1b57e78445169b'].includes(digest(old.url)))old.label+=' · 142分钟版'
+   if(shortFeature(old))old.label+=' · 142分钟版'
   }
   entry.lines=ranked
   if(state.catalog.cinema?.retry)delete state.catalog.cinema.retry[f.id]
@@ -382,7 +434,7 @@ export function primaryChecks(state,eligible,now,remaining,skip,paused){
  return out
 }
 export function newTarget(q){
- const premiere=q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
+ const premiere=q.episodeCut||q.x.id==='2264570'||q.need==='unconfirmed'||q.showEdition||q.omittedSeason||q.localEdition||!q.x.tv||q.ep.key==='1'||coveredParts(q.ep).length===2
  return {url:q.ep.url,provider:String(q.num),samples:watchedMovie(q.x.id)?8:premiere?3:2}
 }
 // Only per-origin expiry times on the fixed public allowlist survive a run.
@@ -449,11 +501,12 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   const present=new Set(review.map(t=>t.l.url))
   review.push(...referenceChecks(state,pending.filter(q=>q.row.audioEdition||q.showEdition||q.omittedSeason)).filter(t=>!present.has(t.l.url)))
  }
+ originalFeatureChecks(state,job,now,review)
  stats.overseasDramaTests=pending.filter(q=>overseas(q.row)).length+review.filter(t=>overseas(t.film)).length
  stats.comedyTests=pending.filter(q=>q.group==='comedy').length+review.filter(t=>comedy(t.film)).length
  const classify=coverageIndex(state)
  const targets=[
-  ...review.map(t=>({url:t.l.url,provider:t.l.provider,...(t.samples?{samples:t.samples}:{}),priority:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
+  ...review.map(t=>({url:t.l.url,provider:t.l.provider,...(t.samples?{samples:t.samples}:{}),priority:t.featureCheck?-1:t.ep.lines.some(l=>l.state==='ok'&&!onHold(l.url))?3:0})),
   ...pending.map(q=>{
    const {tier,featured}=classify(q)
    return {...newTarget(q),priority:tier===0&&featured?-1:tier}
@@ -512,7 +565,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  // The extra pass runs only after normal first-source, maintenance and
  // rescue checks. A congested runner can defer it without losing a line.
  const reviewed=review.map((t,i)=>({...t,r:results[i]})).filter(t=>t.r?.error!=='deferred')
- try{checkAvailability(reviewed,controlReports)}
+ try{checkAvailability(reviewed.filter(t=>!t.featureCheck),controlReports)}
  catch(e){console.log('Playback unavailable',JSON.stringify({controls:stats.controlPassed,errors:playbackFailures(results)}));throw e}
  const leftAt=Date.now()
  const batch=job.pairs?{
@@ -556,7 +609,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
  const references=reviewed.filter(t=>t.reference)
  const measured=references.filter(t=>checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&t.r.duration>=(t.minimum||3600))
  stats.referenceChecks={tested:references.length,measured:measured.length}
- resultExisting(state,reviewed.filter(t=>!t.reference),stats,now)
+ const oldFeatures=originalResults(state,reviewed,stats,now)
+ resultExisting(state,reviewed.filter(t=>!t.reference&&!t.featureCheck),stats,now)
+ if(oldFeatures.length)resultExisting(state,oldFeatures,stats,now)
  if(measured.length)resultExisting(state,measured,stats,now)
  // Keep backup-only failures out of the existing-source health quorum.
  resultExisting(state,batchExisting,stats,now)
@@ -578,7 +633,7 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   if(primary.length!==originals.length)throw Error('Incomplete primary playback reports')
   const verified=originals.map((t,i)=>({...t,r:primary[i]})).filter(t=>
    checkPlayback(t.r,t.film.kind,state.timings[digest(t.l.url)])&&
-   (coveredParts(t.ep).length<2||t.r.duration>=3600))
+   (coveredParts(t.ep).length<2||t.r.duration>=3600||episodeCuts.runtime(t.film,t.ep,t.l,t.r.duration)))
   stats.primary={checked:primary.filter(r=>r.error!=='deferred').length,confirmed:verified.length,errors:playbackFailures(primary)}
   resultExisting(state,verified,stats,now)
  }
@@ -608,6 +663,9 @@ export async function maintain(root,cache,request,now=Date.now(),deps={}){
   confirmed:anchored.filter(t=>intervalProof.has(t.l)).length
  }
  const adopted=resultNew(state,eligible,stats,now,intervalProof)
+ const split=tested.filter(t=>t.q.episodeCut)
+ if(split.length)stats.episodeCuts={tested:split.length,added:split.filter(t=>adopted.has(t.q.ep.url)).length,
+  errors:playbackFailures(split.map(t=>t.r))}
  const features=tested.filter(t=>watchedMovie(t.q.x.id))
  if(features.length)stats.features=features.slice(0,8).map(({q,r})=>({
   subject:q.x.id,provider:q.num,ok:!!r?.ok,frames:r?.frameChecks??0,width:r?.width,height:r?.height,

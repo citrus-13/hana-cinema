@@ -1,5 +1,5 @@
 [
-  {"id":"36011202","title":"复仇者联盟5","year":"2026","rate":"5.7","tv":false,"minutes":150,"preferHD":true,"queries":["复仇者联盟5"],"aliases":["复仇者联盟5：毁灭之日","复仇者联盟：毁灭之日","Avengers: Doomsday"],"existingOnly":true},
+  {"id":"36011202","title":"复仇者联盟5","year":"2026","rate":"5.7","tv":false,"minutes":150,"preferHD":true,"queries":["复仇者联盟5","毁灭之日","复仇者联盟5","末日崛起","复仇者联盟5","Avengers: Doomsday"],"aliases":["复仇者联盟5：毁灭之日","复仇者联盟：毁灭之日","Avengers: Doomsday","復仇者聯盟：末日崛起","复仇者联盟：末日崛起","復仇者聯盟5"],"existingOnly":true},
   {"id":"37868459","title":"吉伊卡哇：人鱼之岛的秘密","year":"2026","rate":"8.3","tv":false,"minutes":99,"preferHD":true,"queries":["吉伊卡哇","人鱼岛","Chiikawa","人鱼之岛","ちいかわ","人魚島"],"aliases":["吉伊卡哇：人鱼岛的秘密","剧场版 CHIIKAWA 人鱼岛的秘密","劇場版 CHIIKAWA 人魚島的秘密","映画ちいかわ 人魚の島のひみつ","Chiikawa the Movie: The Secret of the Mermaid Island","Chiikawa大电影人鱼岛的故事","超剧场版吉伊卡哇：人鱼之岛的秘密","吉伊卡哇大电影：人鱼岛的故事"]},
   {"id":"2264570","title":"奈克瑟斯奥特曼","year":"2004","rate":"9.4","tv":true,"total":37,"minutes":25,"existingOnly":true,"cast":["稻田彻","堀内正美","石桥保","川久保拓司","佐藤康惠"]},
   {"id":"37345248","title":"最后一案","year":"2026","rate":"6.2","tv":true,"total":4,"premiere":"2026-09-25","preferHD":true,"partMinutes":[57,35,42,48]},

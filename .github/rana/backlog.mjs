@@ -128,8 +128,12 @@ export function backlog(state,now,large){
  }
  // Rotate translated searches independently so a temporary line never closes the search.
  for(const x of editions){
-  const query=x.queries[(x.queries.indexOf(state.movieQualityAfter)+1)%x.queries.length]
-  if(x.queries.length>1)state.movieQualityAfter=query
+  // A repeated preferred spelling needs a position, not a string cursor.
+  const rank=Number.isSafeInteger(state.featureQueryIndex)&&state.featureQueryIndex>=0?state.featureQueryIndex:0
+  const i=x.id===longerMovie?rank%x.queries.length:(x.queries.indexOf(state.movieQualityAfter)+1)%x.queries.length
+  const query=x.queries[i]
+  if(x.id===longerMovie)state.featureQueryIndex=(i+1)%x.queries.length
+  else if(x.queries.length>1)state.movieQualityAfter=query
   if(!queries.has(query))queries.set(query,new Map())
   queries.get(query).set(x.id,x)
  }

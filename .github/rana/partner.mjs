@@ -1,3 +1,4 @@
+import {episodeCuts} from './episode-cuts.mjs'
 import {readFileSync} from 'node:fs'
 import {allProviders,mediaOK,episodeEligible,checkPlayback,digest} from './rules.mjs'
 import {readyRoutes,coveredParts,mainPart,paidRelease} from './coverage.mjs'
@@ -93,7 +94,7 @@ export function settlePartners(state,tasks,reports,now,apply){
   }
   const h=digest(t.l.url)
   const prior=state.timings[h]||(t.other?state.timings[digest(t.other.url)]:0)
-  const valid=!!r?.ok&&r.overlay!==true&&checkPlayback(r,t.film.kind,prior)&&(coveredParts(t.ep).length<2||r.duration>=3600)
+  const valid=!!r?.ok&&r.overlay!==true&&checkPlayback(r,t.film.kind,prior)&&(coveredParts(t.ep).length<2||r.duration>=3600||episodeCuts.runtime(t.film,t.ep,t.l,r.duration))
   groups.get(k).push({...t,r,h,valid})
   if(r?.error==='deferred')stats.deferred++
   else stats.checked++

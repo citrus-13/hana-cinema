@@ -1,3 +1,4 @@
+import {episodeCuts} from './episode-cuts.mjs'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {compareLines} from './quality.mjs'
@@ -246,6 +247,10 @@ for(const {id,subject,year,kind,part} of JSON.parse(readFileSync(new URL('./pair
   if(!/^[a-f0-9]{64}$/.test(hash)||!/^[1-9]\d{0,2}$/.test(key)||pairPins.has(hash)||boundEpisodes.has(hash))throw Error('invalid alternate identity')
   pairPins.set(hash,{id,subject,year,kind,key})
  }
+}
+for(const [hash,pin] of episodeCuts.legacy){
+ if(pairPins.has(hash)||boundEpisodes.has(hash))throw Error('Duplicate alternate episode')
+ pairPins.set(hash,pin)
 }
 export const pairBinding=url=>typeof url==='string'&&url.startsWith('https://play.modujx12.com/')?pairPins.get(digest(url)):undefined
 export function pairMatches(f,ep,url,provider){
