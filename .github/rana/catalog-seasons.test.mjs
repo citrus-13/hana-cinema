@@ -29,8 +29,8 @@ const playback={ok:true,ms:420,width:1920,height:1080,duration:2903,adSignals:0,
 
 test('season records cover only reviewed IDs, with multiple anchors, two distinct addresses and no raw media in the map',()=>{
  assert(!JSON.stringify(spec).includes('://'))
- assert.equal(spec.length,3)
- assert.equal(spec.reduce((n,c)=>n+c.parts.length,0),20)
+ assert.equal(spec.length,4)
+ assert.equal(spec.reduce((n,c)=>n+c.parts.length,0),38)
  assert.throws(()=>bindCatalogSeasons([record,record]))
  for(const delta of [{id:'another'},{subject:'9999999'},{anchors:[[1,22],[1,23]]},{old:''},{parts:record.parts.slice(1)},
    {parts:record.parts.map(p=>[p[0],p[0],p[2]])}])assert.throws(()=>bindCatalogSeasons([{...record,...delta}]))
@@ -70,4 +70,52 @@ test('one episode can be added only with its own playback proof and no duplicate
  }
  s.items[id][2].lines.push({state:'ok',provider:'23',url:q.ep.url})
  assert(!live.accepts(s,q,playback,now))
+})
+
+function signalFixture(){
+ const id='3a78ce1881deb2dc4e6a'
+ const f={id,title:'泰版信号',kind:'剧集',year:'2023',area:'泰国',genres:'悬疑',director:'导演甲',actors:'甲,乙',episodeCount:10}
+ const parts=Array.from({length:18},(_,i)=>i+1)
+ const original=parts.slice(0,10).map(i=>({key:String(i),title:'第'+String(i).padStart(2,'0')+'集',
+  lines:[{provider:'8',state:'ok',url:'https://bfikuncdn.com/fixture/original'+i+'/index.m3u8'}]}))
+ const s={catalog:{films:[f]},items:{[id]:original},catalogSeasonAt:{22:now-1200000,23:now-1200000}}
+ const listings=[22,23].map(num=>({...f,externalId:num===23?'49240':'80581',subjectId:num===23?'35460201':undefined,
+  title:'信号 2323',audio:'泰语',episodes:parts.map(k=>({key:String(k),title:'第'+k+'集',url:addr(num,k)}))}))
+ const card={id,subject:'35460201',original:'8',anchors:[[0,8],[9,8]],
+  old:hash([id,f.title,f.year,f.area,f.actors,f.director,f.alias,f.genres,original.map(e=>digest(e.lines[0].url))]),
+  sources:listings.map((r,i)=>({code:r.externalId,binding:hash([id,22+i,r.externalId,r.subjectId,r.kind,r.title,r.year,r.area,r.actors,r.director,r.audio,r.genres,r.alias])})),
+  parts:parts.map(i=>[digest(addr(22,i)),digest(addr(23,i)),3500+i])}
+ return {s,card,original,f,listings,api:bindCatalogSeasons([card])}
+}
+test('only the 18-part Thai listing can extend its exact ten original selectors',()=>{
+ const {s,card,original,listings,api}=signalFixture()
+ assert.deepEqual(api.request(s,22,now).ids,['80581'])
+ assert.deepEqual(api.request(s,23,now).ids,['49240'])
+ assert.throws(()=>bindCatalogSeasons([{...card,anchors:[[0,22],[9,23]]}]))
+ assert.throws(()=>bindCatalogSeasons([{...card,parts:card.parts.slice(0,17)}]))
+ const r=listings[1]
+ for(const change of [{episodes:r.episodes.slice(0,10)},{episodes:[...r.episodes].reverse()},{audio:'国语'},{title:'信号'},{subjectId:''}])
+  assert.equal(api.collect(s,23,[{...r,...change}],now).length,0)
+ s.catalogSeasonAt['23|49240']=now
+ assert(!api.request(s,23,now))
+ assert(api.request(s,22,now))
+ assert(api.request(s,23,now+6*3600000))
+ original[9].lines[0].state='unknown'
+ assert(!api.request(s,22,now))
+})
+test('a later episode can be verified first without renumbering gaps or accepting the wrong media',()=>{
+ const {s,original,listings,f,api}=signalFixture()
+ const choices=api.collect(s,22,[listings[0]],now)
+ const q=choices.find(t=>t.ep.key==='18'),r={...playback,duration:3518}
+ assert(q&&api.accepts(s,q,r,now))
+ assert(!api.accepts(s,{...q,group:'general'},r,now))
+ assert(!api.accepts(s,{...q,ep:{...q.ep,url:listings[0].episodes[16].url}},r,now))
+ assert(!api.accepts(s,q,{...r,duration:3599},now))
+ original.push({...q.ep,lines:[{provider:'22',url:q.ep.url,state:'ok'}]})
+ f.episodeCount=11
+ assert(!api.accepts(s,q,r,now))
+ assert(api.accepts(s,choices.find(t=>t.ep.key==='11'),{...r,duration:3511},now))
+ assert(api.collect(s,23,[listings[1]],now).some(t=>t.ep.key==='18'&&t.group==='general'))
+ original.at(-1).lines[0].url=listings[0].episodes[16].url
+ assert(!api.request(s,22,now))
 })

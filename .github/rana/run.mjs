@@ -347,7 +347,7 @@ export function resultNew(state,tests,metrics,now,referenceReports){
   let entry=f&&state.items[f.id].find(e=>e.key===ep.key)
   if(q.catalogSeason&&!catalogSeasons.accepts(state,q,r,now))continue
   if(q.seasonRepair&&!seasonRecovery.accepts(state,q,r,now))continue
-  if(x.localId&&!entry&&q.seasonRepair!==true)continue
+  if(x.localId&&!entry&&q.seasonRepair!==true&&q.catalogSeason!==true)continue
   const reference=q.runtimeReview?releaseCheck.anchor(f,entry):entry&&(q.group==='pair'||row.audioEdition||q.showEdition||q.omittedSeason||q.reviewedMovie)&&readyRoutes(entry,f)[0]
   if(row.audioEdition&&!confirmedTrack(f,entry,q,r,reference&&state.timings[digest(reference.url)]))continue
   if((q.group==='pair'||pairBinding(ep.url))&&!admitPair(f,entry,q,r,reference&&state.timings[digest(reference.url)],state,now,referenceReports))continue

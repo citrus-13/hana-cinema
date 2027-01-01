@@ -132,6 +132,10 @@ Rana 不收录已知豆瓣评分低于 5.0 分的作品，5.0 分保留。暂无
 
 [美版《三体》第一季](https://www.netflix.com/tudum/articles/3-body-problem-teaser-release-date)共八集，[《尤金尼亚之谜》](https://www.youtube.com/watch?v=aanzA8oEcIo)和[《上帝之城：斗争蔓延》第二季](https://press-portugal.max.com/post/a-serie-hbo-original-cidade-de-deus-a-luta-nao-para-regressa-par)各六集。维护这三张旧卡片时，先核对主创、整季集序和至少两集已有的线路，再逐集比对版本、时长，试播并抽查画面。只补缺集和缺备选的集数。同一集在两台服务器上的分片顺序一致，能提供不同的连接地址，但仍可能同时失效。
 
+[《泰版信号》的发行资料](https://www.bomanbridge.tv/programme/734/2323)列出 18 集，[TrueID 将第 18 集列为大结局](https://entertainment.trueid.net/detail/OEWnd0DQ8Znl)。原卡只列前十集，两份完整目录用另一个译名《信号 2323》。程序先核对前十集的原地址、演职员和两份逐集清单。每条候选独立核对片长、起播、跳转和三处画面后，才给原卡加备选或补第 11 至 18 集。后面的集数先通过也会保留原集号。
+
+《追击者》有一份目录同时列出中韩文片名。[韩国富川电影节](https://www.bifan.kr/bifan/history_program_view.asp?pk_seq=3462&sc_category1=&sc_year=2008)列出的 123 分钟只供核对。只有原线路实测片长与候选匹配、影片编号和演职员一致、试播正常且三处画面未检出疑似广告，才可加为备选。
+
 在大批次更新中，若一部往年的海外剧已有至少五集能播放、仍缺六集或以上，就按轮次安排一个搜索名额。候选较多时，先试播其中一集，再预留至多三分之一的后续名额。仍在原有搜索和试播配额内运行。
 
 《困在时间里的父亲》的[发行资料](https://www.independentcinemaoffice.org.uk/films/the-father/)列为 2020 年、97 分钟。原卡保留 2021 年，跨年匹配限定在同一豆瓣编号、导演、演员和已核实的两个版本。

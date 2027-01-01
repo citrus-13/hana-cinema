@@ -70,3 +70,14 @@ test('a festival release date cannot relax matching for other films or addresses
  assert(!testCuts.agrees({...f,year:'2015'},23,row,ep))
  assert(!testCuts.agrees(f,23,{...row,year:'2013'},ep))
 })
+
+test('The bilingual Korean title is bound to the reviewed feature and reference length',()=>{
+ const a=cuts.lookup(27,{externalId:'150794'})
+ assert.equal(a.subject,'3006309')
+ assert.equal(a.label,'追击者 추격자')
+ assert.equal(a.reference,123*60)
+ assert.equal(a.seconds,7341)
+ for(const change of [{code:'134101'},{subject:'3133333'},{label:'追击者 (2026)'},{title:'追击者2'},{reference:7341},{seconds:7380}]){
+  assert.throws(()=>featureCuts([{...a,...change}]))
+ }
+})

@@ -298,7 +298,7 @@ export async function discover(state,plan,stats,now,{fetcher=fetchFeed,lookupSub
     if(tasks[0].catalogSeason){
      const verified=catalogSeasons.collect(state,p.line,rows,now)
      state.catalogSeasonAt??={}
-     state.catalogSeasonAt[p.line]=now
+     for(const code of tasks[0].ids)state.catalogSeasonAt[p.line+'|'+code]=now
      for(const q of verified){
       if(seen.has(q.ep.url)||!retryable(q.ep)||queue.has(q.ep.url))continue
       queue.set(q.ep.url,q);collected++

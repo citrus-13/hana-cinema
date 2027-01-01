@@ -1,12 +1,15 @@
 import {readFileSync} from 'node:fs'
-import {digest,acceptable,episodeEligible,flagged,mediaOK,onHold,checkPlayback,differentCut} from './rules.mjs'
+import {digest,acceptable,flagged,mediaOK,onHold,checkPlayback,differentCut} from './rules.mjs'
 import {paidRelease,mainPart,readyRoutes,distinctOrigin} from './coverage.mjs'
 import {excluded} from './selection.mjs'
 
-// These three old cards have no local subject number. Each edition has
-// a verified 6- or 8-part timeline. The two hosts carry the same cut.
+// These old cards have no local subject number. The two hosts carry
+// the same cut. Only Signal's last eight numbered positions can be new.
+// https://www.bomanbridge.tv/programme/734/2323
 // Never apply this map to a remake, a conflicting card or an unreviewed episode.
+const signal='3a78ce1881deb2dc4e6a'
 const seasons=new Map([
+ [signal,['35460201','2023',18,'8']],
  ['63c3dacbf2c3af08d0d9',['35196946','2024',8,'10']],
  ['1776cae4774466c5baa8',['38521091','2026',6,'19']],
  ['aaba21f216775d88bdde',['37896801','2026',6,'19']]
@@ -24,36 +27,49 @@ export function bindCatalogSeasons(list){
   const found=seasons.get(c?.id)
   if(!found||cards.has(c.id)||c.subject!==found[0]||c.original!==found[3]||
     c.parts?.length!==found[2]||!hash(c.old)||c.sources?.length!==2||!Array.isArray(c.anchors)||
-    c.anchors.some(([i,p])=>!Number.isInteger(i)||i<0||i>=found[2]||!sites.includes(p))||
+    (c.id===signal?JSON.stringify(c.anchors)!=='[[0,8],[9,8]]':
+     c.anchors.some(([i,p])=>!Number.isInteger(i)||i<0||i>=found[2]||!sites.includes(p)))||
     new Set(c.anchors.map(a=>a[0])).size<2)throw Error('Invalid season map')
   for(const [i,t] of c.sources.entries()){
    const key=sites[i]+'|'+t.code
-   if(!/^\d{4,9}$/.test(t.code)||codes.has(key)||!hash(t.binding))throw Error('Invalid season record')
+   if(!/^\d{4,9}$/.test(t.code)||codes.has(key)||!hash(t.binding)||
+      c.id===signal&&t.code!==['80581','49240'][i])throw Error('Invalid season record')
    codes.add(key)
   }
   for(const [a,b,sec] of c.parts){
    if(!hash(a)||!hash(b)||a===b||addresses.has(a)||addresses.has(b)||
-     !Number.isInteger(sec)||sec<2250||sec>4000)throw Error('Invalid reviewed episode')
+     !Number.isInteger(sec)||sec<(c.id===signal?3100:2250)||sec>4000)throw Error('Invalid reviewed episode')
    addresses.add(a);addresses.add(b)
   }
   cards.set(c.id,c)
  }
  function current(s,c){
   if(!c)return
-  const f=s.catalog.films.find(t=>t.id===c.id),items=s.items[c.id]
+  const f=s.catalog.films.find(t=>t.id===c.id),indexed=s.items[c.id]
+  const extend=c.id===signal,known=extend?10:c.parts.length
   if(!f||f.credit||f.doubanId||f.kind!=='剧集'||excluded(f)||paidRelease(f)||f.year!==seasons.get(c.id)[1]||
-     s.catalog.films.some(t=>t.doubanId===c.subject||t.id!==c.id&&t.year===f.year&&t.title===f.title&&t.kind===f.kind)||
-     f.episodeCount!==c.parts.length||items?.length!==c.parts.length)return
-  const local=[]
-  for(const [i,e] of items.entries()){
-   const line=e.lines.find(l=>l.provider===c.original)
-   if(e.key!==String(i+1)||e.title!=='第'+String(i+1).padStart(2,'0')+'集'||!line)return
-   local.push(digest(line.url))
+     s.catalog.films.some(t=>t.doubanId===c.subject||t.id!==c.id&&t.year===f.year&&
+      (t.title===f.title||extend&&t.title==='信号 2323')&&t.kind===f.kind)||
+     !Array.isArray(indexed)||indexed.length<known||indexed.length>c.parts.length||f.episodeCount!==indexed.length)return
+  const items=Array(c.parts.length).fill(undefined),local=[]
+  for(const [pos,e] of indexed.entries()){
+   const i=Number(e.key)-1
+   if(!Number.isInteger(i)||i<0||i>=items.length||items[i]||e.key!==String(i+1)||
+      e.title!=='第'+String(i+1).padStart(2,'0')+'集'||!Array.isArray(e.lines))return
+   if(pos<known){
+    const line=e.lines.find(l=>l.provider===c.original)
+    if(i!==pos||!line)return
+    local.push(digest(line.url))
+   }else if(!extend||!e.lines.some(l=>{
+    const slot=sites.indexOf(Number(l.provider))
+    return slot>=0&&digest(l.url)===c.parts[i][slot]
+   }))return
+   items[i]=e
   }
   if(digest(JSON.stringify([f.id,f.title,f.year,f.area,f.actors,f.director,f.alias,f.genres,local]))!==c.old)return
   for(const [i,p] of c.anchors){
-   if(!readyRoutes(items[i],f).some(l=>l.provider===String(p)&&mediaOK(l.url,p)&&
-      digest(l.url)===c.parts[i][sites.indexOf(p)]))return
+   const expected=extend?local[i]:c.parts[i][sites.indexOf(p)]
+   if(!readyRoutes(items[i],f).some(l=>l.provider===String(p)&&mediaOK(l.url,p)&&digest(l.url)===expected))return
   }
   return {f,items}
  }
@@ -63,9 +79,11 @@ export function bindCatalogSeasons(list){
   const indices=[]
   for(const [i,e] of v.items.entries()){
    const pin=c.parts[i][slot]
-   if(!mainPart(v.f,e,now)||paidRelease(e)||!episodeEligible(v.f,e)||readyRoutes(e,v.f).length>1||
-     e.lines.some(l=>digest(l.url)===pin)||s.overlayHits?.[pin]>now-336*hour||
-     s.failedParts?.[pin]>now-24*hour||s.probeRetry?.[pin]>now)continue
+   if(!e&&(c.id!==signal||i<10))continue
+   if(e&&(!mainPart(v.f,e,now)||paidRelease(e)||readyRoutes(e,v.f).length>1||
+      e.lines.some(l=>digest(l.url)===pin)))continue
+   if(s.overlayHits?.[pin]>now-336*hour||s.failedParts?.[pin]>now-24*hour||
+      s.probeRetry?.[pin]>now||s.misses?.[pin])continue
    indices.push(i)
   }
   return indices
@@ -80,8 +98,14 @@ export function bindCatalogSeasons(list){
    acceptable({...row,episodes:[ep]},site)
  }
  function request(s,site,now){
-  if(!sites.includes(site)||s.catalogSeasonAt?.[site]>now-6*hour)return
-  const ids=[...cards.values()].filter(c=>gaps(s,c,site,now).length).map(c=>c.sources[sites.indexOf(site)].code)
+  if(!sites.includes(site))return
+  const ids=[]
+  for(const c of cards.values()){
+   const code=c.sources[sites.indexOf(site)].code
+   const last=s.catalogSeasonAt?.[site+'|'+code]??(c.id===signal?0:s.catalogSeasonAt?.[site])
+   if(last>now-6*hour||!gaps(s,c,site,now).length)continue
+   ids.push(code)
+  }
   if(ids.length)return {mode:'detail',ids,catalogSeason:true}
  }
  function collect(s,site,rows,now){
@@ -113,10 +137,12 @@ export function bindCatalogSeasons(list){
   const c=cards.get(q?.x?.localId),v=current(s,c),i=Number(q?.ep?.key)-1
   if(!v||q.catalogSeason!==true||q.seasonRepair||q.legacyRescue||q.reviewedMovie||q.showEdition||q.episodeCut||
      !['missing','general'].includes(q.group)||q.x.id!=='local-'+c.id||q.x.title!==v.f.title||
+     !v.items[i]&&(c.id!==signal||i<10||q.group!=='missing')||
      q.x.tv!==true||q.x.year!==v.f.year||!Number.isSafeInteger(q.at)||q.at>now||now-q.at>=36*hour||
      !gaps(s,c,q.num,now).includes(i)||!valid(c,q.num,q.row,q.ep,i,now)||
      !checkPlayback(r,'剧集')||r.width<640||r.height<360||r.overlay!==false||r.frameChecks!==3||r.adSignals!==0||
      Math.abs(c.parts[i][2]-r.duration)>3)return false
+  if(c.id===signal&&i>=10&&!v.items[i])return true
   return readyRoutes(v.items[i],v.f).every(l=>distinctOrigin(l,{provider:q.num,url:q.ep.url})&&
    new URL(l.url).pathname!==new URL(q.ep.url).pathname)
  }

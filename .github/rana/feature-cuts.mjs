@@ -10,11 +10,15 @@ const rows=JSON.parse(readFileSync(new URL('./feature-cuts.json',import.meta.url
 // The festival year differs from the later theatrical release year on
 // this card. The exact film, director, credits and address are still required.
 const festival=a=>a.site===27&&a.code==='144153'&&a.subject==='33432655'
+// The BIFAN listing supplies the 123-minute reference. This runtime
+// cannot substitute for the live primary measurement in verified().
+const chaser=a=>a.site===27&&a.code==='150794'&&a.subject==='3006309'&&
+ a.title==='追击者'&&a.label==='追击者 추격자'&&a.seconds===7341&&a.reference===7380
 export function featureCuts(records){
  const index=new Map()
  for(const a of records){
   const key=a.site+'|'+a.code
-  if(index.has(key)||![8,15,23,251].includes(a.site)&&!festival(a)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
+  if(index.has(key)||![8,15,23,251].includes(a.site)&&!festival(a)&&!chaser(a)&&!(a.site===27&&a.subject==='36988706'&&a.code==='157896')||!/^[1-9]\d{0,11}$/.test(a.code)||
     !/^[1-9]\d{4,9}$/.test(a.subject)||!a.title||!a.label||a.title===a.label||
     ![a.pin,a.main].every(v=>/^[a-f0-9]{64}$/.test(v))||
     ![a.seconds,a.reference].every(v=>Number.isSafeInteger(v)&&v>=3600&&v<28800)||
